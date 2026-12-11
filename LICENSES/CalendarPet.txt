@@ -1,0 +1,12 @@
+Copyright (c) 2026 fanzipei. All rights reserved.
+
+The original code and documentation in this private repository are not licensed
+for public redistribution or sublicensing. Access to this repository does not
+grant an open-source license. Contact the repository owner for permission.
+
+Files with an explicit existing license declaration and third-party components
+are excluded from this notice and remain subject to their own licenses. The
+CalendarDisplay.ino firmware entry point and Waveshare-derived driver files use
+the Apache License, Version 2.0. The Waveshare-derived driver files are provided
+under the Apache License, Version 2.0, reproduced in vendor/LICENSE.waveshare and
+firmware/CalendarDisplay/LICENSE.waveshare. See THIRD_PARTY_NOTICES.md.

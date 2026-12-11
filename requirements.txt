@@ -1,0 +1,9 @@
+bleak==3.0.2
+pystray==0.19.5
+Pillow>=12,<14
+qrcode>=8,<9
+PySide6-Essentials>=6.10,<7
+httpx>=0.28,<1
+tzdata>=2025
+PyMuPDF>=1.26,<2
+cryptography>=46,<51

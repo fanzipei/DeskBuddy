@@ -1,0 +1,66 @@
+# DeskBuddy
+
+<img src="assets/deskbuddy.png" width="112" alt="抱着蓝色触摸屏的 DeskBuddy 日历小人">
+
+DeskBuddy 是一款 Windows 桌面助手，把日程、蓝牙小屏上的便签和新闻，以及微信 ClawBot 接入放在一个应用里。悬停桌面小人即可查看日历、记日程或写便签。
+
+## 需要的硬件
+
+Windows 电脑可单独运行桌面日历和便签。按需选购下面的显示设备。两块屏可以分别使用，也可以同时由一台电脑连接。
+
+| 硬件 | 用途与要求 |
+| --- | --- |
+| **Windows 电脑** | Windows 10 或 11，推荐 64 位。运行桌面小人、托盘后台和同步服务。 |
+| **支持 BLE 的蓝牙适配器** | 使用任何实体屏时需要。电脑内置蓝牙可用，也可使用支持 Bluetooth Low Energy 的 USB 适配器。 |
+| **日历屏（可选）** | 微雪 Waveshare **ESP32-S3-RLCD-4.2 N16R8**，16 MB Flash、8 MB PSRAM。同步月历、日程和提醒。使用 [CalendarDisplay 固件](calendar-hardware/README.md)。 |
+| **触屏（可选）** | 微雪 Waveshare **ESP32-S3-Touch-LCD-3.49 V2 / Rev1.1**，横屏 640 × 172。用于阅读便签和新闻、触摸翻阅及置顶。使用 [device349 固件](docs/touch349.md)。购买或刷写时请核对 **V2** 板型。 |
+| **USB-C 数据线** | 用于给开发板供电，首次刷写和串口调试需要支持数据传输的线。 |
+| **安装了微信的手机（可选）** | 用于扫码绑定微信 ClawBot。 |
+
+日历屏与触屏各用对应固件。已有兼容固件的屏幕可直接连接。`device/` 还保留了 4.2 英寸板用作便签、新闻屏的旧款固件目标，构建见[开发与刷写](docs/development.md)。同一块板每次运行其中一套固件。
+
+## 安装与启动
+
+1. 安装 64 位 Python 3.12 或 3.14，确保在 PowerShell 中可以运行 `python --version`。
+2. 克隆仓库或下载源码 ZIP，进入解压目录，在 PowerShell 中运行：
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-pc.ps1
+   ```
+
+3. 从桌面或开始菜单打开 **DeskBuddy**，也可双击 `DeskBuddy.vbs`。在托盘或悬浮日历的「设置 → 设备与显示」管理两块屏。
+4. 从旧版迁移时，先退出两个旧程序。DeskBuddy 首次启动会从同级 `桌面日历/data` 目录导入日历和已有微信绑定，并继续使用当前项目 `data/` 中的触屏便签、新闻和设置。
+
+## 日常操作
+
+- 悬停桌面小人，在「日程」查看和编辑事件，在「小屏」写便签并查看待同步数量和未读新闻。
+- **Ctrl+Alt+P** 记日程。如果被占用，应用尝试 **Ctrl+Alt+Shift+P**。实际生效的按键可在「设置 → 桌面与快捷键」查看。
+- **Ctrl+Alt+空格** 写便签，**Ctrl+Alt+J** 将当前选中的文字放入触屏同步队列。设备断连时，本机保留待同步操作。
+- 在「设置 → 微信」扫码连接 ClawBot。可发送“帮我记下……”“查看日程”或“未读新闻发给我”。[微信接入说明](docs/wechat-notes.md)
+
+## 本机配置模型
+
+在「设置 → 模型」输入自己的 OpenAI 兼容接口地址、模型名和密钥。日程理解、截图和新闻可以共用这套配置，也可在「模型分工」中为日程或新闻指定其他模型。截图需要支持图片输入的模型，先在「模型」页验证文字与图片，再在「桌面与快捷键」启用截图。
+
+使用 MyLLM 时，也可在 Windows 用户环境变量中设置 `MYLLM_BASE_URL`、`MYLLM_MODEL` 和 `MYLLM_API_KEY`，重启 DeskBuddy 后读取。通过设置界面输入的密钥由 Windows 按当前用户加密保存。个人模型配置、凭据、微信绑定、便签、日程、日志和设备备份保存在本机；提交代码时请勿加入这些文件。
+
+## 固件与开发
+
+| 路径 | 内容 |
+| --- | --- |
+| `deskbuddy/`、`calendar_pet/`、`pc/` | Windows 启动、桌面日历、触屏同步、模型和微信接入 |
+| `calendar-hardware/CalendarDisplay/` | 4.2 英寸日历屏固件，使用 Arduino ESP32 和 U8g2 |
+| `device349/`、`device/` | 触屏及旧款便签屏固件，使用 ESP-IDF |
+| `touch349/` | 独立的触屏蓝牙演示 |
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pytest
+.\.venv\Scripts\python.exe -m pytest -q tests
+.\.venv\Scripts\python.exe -m deskbuddy --smoke-test
+```
+
+离线测试使用临时数据。实机刷写前请确认型号和串口，并备份硬件数据。[日历屏固件](calendar-hardware/README.md) · [触屏固件](docs/touch349.md) · [开发与刷写](docs/development.md)
+
+## 许可
+
+桌面小伴侣原创代码沿用 [Apache-2.0](LICENSE)。日历搭子原创模块沿用[原有许可](LICENSES/CalendarPet.txt)。第三方驱动、字库及依赖见[第三方声明](THIRD_PARTY_NOTICES.md)和[日历固件声明](calendar-hardware/THIRD_PARTY_NOTICES.md)。
