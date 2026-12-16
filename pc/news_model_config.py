@@ -21,7 +21,7 @@ DEFAULTS = {
     "news_model_timeout":300,
     "news_ollama_context":16384,
 }
-MODEL_KEYS = ("llm_base_url", "llm_model", *DEFAULTS)
+MODEL_KEYS = ("llm_base_url", "llm_model", "model_apis", "model_routes", *DEFAULTS)
 
 
 def is_local(config):
@@ -29,11 +29,20 @@ def is_local(config):
 
 
 def stage_config(config, stage):
+    if "model_apis" in config:
+        from deskbuddy.api_profiles import route_model
+
+        return {**route_model(config, stage), "news_model_provider": "configured"}
     provider = config.get(f"news_{stage}_provider", "default")
     return dict(config) if provider == 'default' else {**config, "news_model_provider":provider}
 
 
 def validate_routes(config, require_model=False):
+    if "model_apis" in config:
+        from deskbuddy.api_profiles import validate_profiles
+
+        validate_profiles(config)
+        return
     validate(config)
     for stage in STAGES:
         provider = config.get(f"news_{stage}_provider", "default")

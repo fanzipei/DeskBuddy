@@ -17,18 +17,17 @@ import webbrowser
 
 import pystray
 from PIL import Image, ImageDraw
-from deskbuddy.models import is_myllm, myllm_key
+from deskbuddy.api_profiles import api_key_store, migrate_api_profiles, route_model
 
 from .bridge import Bridge
 from .core import Repository, MAX_NOTES, MAX_NEWS
 from .secrets import ApiKeyStore
-from .summarizer import api_endpoint
 from .display import display_packet, FONT_SIZES
 from .ai import AiClient
 from .capture import RegionCapture
 from .news_network import PROXY_MODES,validate_proxy
 from .news_recommender import news_status_text
-from .news_model_config import PROVIDERS as NEWS_MODEL_PROVIDERS, STAGE_PROVIDERS, STAGE_KEYS, uses_cloud, validate_routes as validate_news_model
+from .news_model_config import validate_routes as validate_news_model
 from .settings_ui import SettingsWindow
 from .wechat import WechatNotes
 from . import ui
@@ -62,8 +61,8 @@ class App:
         if calendar:
             from deskbuddy.migrate import activate_model_defaults
             activate_model_defaults(self.repository)
+        migrate_api_profiles(self.repository, calendar.settings if calendar else None)
         self.api_keys = ApiKeyStore(directory)
-        self.news_api_keys = ApiKeyStore(directory,"news-local-api-key.dpapi")
         self.ai=AiClient(self.api_keys,directory)
         self.region_capture=None
         self.events = calendar.events if calendar else queue.Queue()
@@ -76,6 +75,7 @@ class App:
         else:
             self.wechat = WechatNotes(self.repository,self.events,self.bridge.wake)
         self.connected = False
+        self.touch_battery = None
         self.closed = False
         self.last_command = time.time_ns()
         self.pending_settings = None
@@ -223,8 +223,11 @@ class App:
                 self.record_error(exc, input_feedback=True)
         self.root.after(160, start)
 
-    def enqueue(self, value):
-        self.repository.enqueue_note(value)
+    def enqueue(self, value, *, edit_id=None):
+        if edit_id is None:
+            self.repository.enqueue_note(value)
+        else:
+            self.repository.enqueue_edit(edit_id, value)
         self.error = ""
         self.bridge.wake()
         self.update_tray()
@@ -233,9 +236,9 @@ class App:
         snapshot = self.repository.snapshot()
         read_ids = set(snapshot["news_read_ids"])
         unread = sum(item["id"] not in read_ids for item in snapshot["news"])
-        notes = [" ".join(note["text"].split()) for note in reversed(snapshot["notes"][-4:])]
+        notes = [(note["id"], note["text"]) for note in self.repository.panel_notes(snapshot)]
         self.calendar.request("panel_snapshot", (self.connected, len(snapshot["outbox"]), unread,
-                                                [line[:64] + "…" if len(line) > 64 else line for line in notes]))
+                                                notes, self.touch_battery))
 
     def show_wechat_login(self):
         if self.calendar:
@@ -296,43 +299,31 @@ class App:
         if self.pending_settings is not None:
             return
         settings = {key: variable.get().strip() if isinstance(variable.get(), str) else variable.get()
-                    for key, variable in self.settings.items() if not key.startswith("calendar_")}
+                    for key, variable in self.settings.items() if not key.startswith(("calendar_", "model_"))}
         try:
+            model_settings, api_keys = self.settings_ui.models.settings_values()
+            settings.update(model_settings)
             if self.calendar:
-                preferences = self.settings_ui.calendar_preferences
-                self.pending_calendar = preferences, preferences.values(settings)
+                self.pending_calendar = self.settings_ui.calendar_preferences.values(settings)
             settings["note_limit"] = int(settings["note_limit"])
             settings["news_limit"] = int(settings["news_limit"])
             settings["news_learning_threshold"] = int(settings["news_learning_threshold"])
             settings["news_exploration_percent"] = int(settings["news_exploration_percent"])
-            settings["news_model_provider"]={value:key for key,value in NEWS_MODEL_PROVIDERS.items()}[settings["news_model_provider"]]
-            for key in STAGE_KEYS:
-                if key in settings:settings[key]={label:name for name,label in STAGE_PROVIDERS.items()}.get(settings[key],settings[key])
-            for field in ("news_model_timeout","news_ollama_context"):settings[field]=int(settings[field])
             settings["screen_theme"] = {"白底黑字": "light", "黑底白字": "dark"}[settings["screen_theme"]]
             settings["screen_font_size"] = int(settings["screen_font_size"])
             settings["screen_line_spacing"] = int(settings["screen_line_spacing"])
             settings["news_proxy_mode"]={label:mode for mode,label in PROXY_MODES.items()}[settings["news_proxy_mode"]]
             validate_proxy(settings)
             display_packet(settings)
-            api_key = settings.pop("llm_api_key")
-            if is_myllm(settings["llm_base_url"]):
-                api_key = ""
-            news_api_key = settings.pop("news_local_api_key", "")
             validate_news_model(settings,require_model=bool(settings["llm_enabled"] or settings.get("news_personalized")))
             if not 1 <= settings["news_limit"] <= MAX_NEWS:
                 raise ValueError(f"新闻队列容量应为 1–{MAX_NEWS}。")
-            if (settings["llm_enabled"] or settings.get("news_personalized")) and uses_cloud(settings):
-                api_endpoint(settings["llm_base_url"])
-                key_available = myllm_key() if is_myllm(settings["llm_base_url"]) else (api_key or self.api_keys.exists())
-                if not settings["llm_model"] or not key_available:
-                    raise ValueError("请填写模型名称，并配置 API 密钥。MyLLM 从 MYLLM_API_KEY 读取。")
             shortcuts=[settings[key] for key in ("capture_hotkey","compose_hotkey")]
             if settings["screenshot_enabled"]:
                 shortcuts.append(settings["screenshot_hotkey"])
-                client,candidate=self.settings_ai()
+                client,candidate=self.settings_ui.models.purpose_client_config(settings, "screenshot")
                 if not client.verified(candidate,"vision"):
-                    raise ValueError("请先点击“大模型 → 验证 API 与图片能力”。")
+                    raise ValueError("请先在「模型」页验证截图识别所用接口的图片能力。")
             if self.calendar:
                 from calendar_pet.native import CALENDAR_SHORTCUT, CALENDAR_SHORTCUT_FALLBACK
 
@@ -354,8 +345,7 @@ class App:
                 if not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", settings["device_address"]):
                     raise ValueError("蓝牙地址格式应为 AA:BB:CC:DD:EE:FF；留空可自动发现设备。")
             self.pending_settings = settings
-            self.pending_api_key = api_key
-            self.pending_news_api_key = news_api_key
+            self.pending_api_keys = api_keys
             self.settings_save.configure(state="disabled")
             self.settings_status.set("正在保存…")
             self.hotkeys.reload(settings)
@@ -367,31 +357,24 @@ class App:
             self.settings_save.configure(state="normal")
             self.settings_status.set(str(error or ""))
             if error is None:
-                self.settings["llm_api_key"].set("")
-                if "news_local_api_key" in self.settings:self.settings["news_local_api_key"].set("")
+                self.settings_ui.models.committed()
                 self.settings_status.set("设置已保存")
 
-    def settings_ai(self):
-        config=self.repository.snapshot()["config"]
-        for field in ("llm_base_url","llm_model"):
-            config[field]=self.settings[field].get().strip()
-        key=self.settings["llm_api_key"].get().strip()
-        if key:
-            from types import SimpleNamespace
-            return AiClient(SimpleNamespace(load=lambda:key),self.repository.directory),config
-        return self.ai,config
-
-    def background_ai(self,kind,work):
+    def background_ai(self,kind,work,*,request_id=None):
+        events = self.events
         def run():
             try:
-                self.events.put((kind,work()))
+                result = work()
             except Exception as exc:
-                self.events.put((kind+"_error",str(exc)))
+                kind_out, result = kind + "_error", str(exc)
+            else:
+                kind_out = kind
+            events.put((kind_out, result if request_id is None else (request_id, result)))
         threading.Thread(target=run,daemon=True).start()
 
     def verify_api(self):
         try:
-            client,config=self.settings_ai()
+            client,config=self.settings_ui.models.selected_client_config()
             self.verify_button.configure(state="disabled")
             self.settings_status.set("正在验证文字接口和合成测试图…")
             self.background_ai("api_verified",lambda:client.verify(config))
@@ -399,7 +382,7 @@ class App:
             self.settings_status.set(str(exc))
 
     def start_screenshot(self):
-        config=self.repository.snapshot()["config"]
+        config = route_model(self.repository.snapshot()["config"], "screenshot")
         if not config["screenshot_enabled"] or not self.ai.verified(config,"vision"):
             self.show_settings("api")
             self.settings_status.set("请先在模型服务页验证图片能力，并启用截图识别。")
@@ -468,10 +451,22 @@ class App:
                     self.calendar.request(kind)
                 elif kind == "panel_snapshot":
                     self.publish_touch_panel()
-                elif kind == "panel_note":
+                elif kind == "panel_order":
+                    try:
+                        self.repository.reorder_notes(value)
+                    except (ValueError, OSError) as exc:
+                        self.calendar.request("panel_order_error", str(exc))
+                        self.publish_touch_panel()
+                elif kind in ("panel_note", "panel_delete"):
                     error = ""
                     try:
-                        self.enqueue(value)
+                        if kind == "panel_delete":
+                            self.repository.delete_note(value)
+                            self.bridge.wake()
+                            self.update_tray()
+                        else:
+                            identifier, content = value
+                            self.enqueue(content, edit_id=identifier)
                     except (ValueError, OSError) as exc:
                         error = str(exc)
                     self.calendar.request("panel_note_result", error)
@@ -484,14 +479,11 @@ class App:
                 elif kind == "calendar_saved":
                     if self.settings_window and self.settings_window.winfo_exists() and self.settings_ui.theme != value:
                         page = self.settings_ui.selected
-                        self.settings_window.destroy()
+                        self.settings_ui.close()
                         self.show_settings(page)
                     self.settings_done()
                 elif kind == "wechat_relay":
                     self.wechat.set_calendar_enabled(value)
-                elif kind in ("calendar_models", "calendar_models_error"):
-                    if self.settings_window and self.settings_window.winfo_exists():
-                        self.settings_ui.calendar_preferences.model_result(kind, value)
                 elif kind == "compose":
                     self.show_input()
                 elif kind == "settings":
@@ -512,11 +504,14 @@ class App:
                         self.enqueue(value)
                     except Exception as exc:
                         self.record_error(exc)
+                elif kind in ("shared_models", "shared_models_error"):
+                    if self.settings_window and self.settings_window.winfo_exists():
+                        self.settings_ui.models.result(kind, value)
                 elif kind=="api_verified":
                     if self.settings_window and self.settings_window.winfo_exists():
                         self.verify_button.configure(state="normal")
-                        client,config=self.settings_ai()
-                        if value["signature"]==client.signature(config):
+                        client,config=self.settings_ui.models.selected_client_config()
+                        if client.verified(config, "vision"):
                             if self.calendar:
                                 self.settings_status.set("文字和图片验证通过。可在「桌面与快捷键」启用截图。")
                             else:
@@ -535,11 +530,17 @@ class App:
                         self.record_error(exc)
                 elif kind in ("capture_error", "error", "status", "brief_error","screenshot_note_error"):
                     self.record_error(value)
+                elif kind == "touch_battery":
+                    self.touch_battery = value
+                    if self.calendar and self.connected:
+                        self.publish_touch_panel()
                 elif kind == "connection":
                     changed = self.connected != bool(value[0])
                     self.connected = bool(value[0])
                     if self.connected:
                         self.error = ""
+                    else:
+                        self.touch_battery = None
                     if changed and not self.calendar:
                         self.tray.icon = icon_image(self.connected)
                     self.update_tray()
@@ -558,25 +559,18 @@ class App:
                     LOG.info("%s", value)
                 elif kind == "news_updated":
                     LOG.info("%s", value)
-                elif kind in ("news_models","news_model_verified","news_models_error","news_model_verified_error"):
-                    if getattr(self,"settings_ui",None) and self.settings_window and self.settings_window.winfo_exists():
-                        self.settings_ui.news_model_result(kind,value)
                 elif kind == "hotkeys_ready" and self.pending_settings is not None:
                     settings, self.pending_settings = self.pending_settings, None
+                    api_keys, self.pending_api_keys = self.pending_api_keys, {}
                     try:
-                        if self.pending_api_key:
-                            self.api_keys.save(self.pending_api_key)
-                            self.bridge.refresh_news()
-                        if getattr(self,"pending_news_api_key",""):
-                            self.news_api_keys.save(self.pending_news_api_key)
-                            self.bridge.refresh_news()
-                        self.pending_api_key = ""
-                        self.pending_news_api_key = ""
+                        for reference, key in api_keys.items():
+                            api_key_store(self.repository.directory, reference).save(key)
                         self.repository.configure(**settings)
+                        if api_keys:
+                            self.bridge.refresh_news()
                         if self.calendar:
-                            preferences, values = self.pending_calendar
-                            preferences.save(values)
-                            self.sync_calendar_model()
+                            self.calendar.request("save", self.pending_calendar)
+                            self.pending_calendar = None
                         self.bridge.settings_changed()
                         LOG.info("Settings saved")
                         if not self.calendar:
@@ -587,7 +581,7 @@ class App:
                         self.settings_done(exc)
                 elif kind == "hotkeys_error":
                     self.pending_settings = None
-                    self.pending_api_key = ""
+                    self.pending_api_keys = {}
                     self.settings_done(value)
                     self.record_error(value)
         except queue.Empty:
@@ -618,8 +612,8 @@ class App:
             pass
 
     def sync_calendar_model(self):
-        config = self.repository.snapshot()["config"]
-        self.calendar.request("model", (config["llm_base_url"], config["llm_model"]))
+        config = route_model(self.repository.snapshot()["config"], "calendar")
+        self.calendar.request("model", (config["llm_base_url"], config["llm_model"], config["llm_key_ref"]))
 
     def quit(self):
         self.closed = True
@@ -628,6 +622,9 @@ class App:
         self.bridge.stop()
         self.wechat.stop()
         self.tray.stop()
+        settings_ui = getattr(self, "settings_ui", None)
+        if settings_ui:
+            settings_ui.close()
         self.root.destroy()
 
     def run(self):

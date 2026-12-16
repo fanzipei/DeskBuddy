@@ -18,6 +18,10 @@ STATUS = '9a5e0003-24dc-4d20-8aa1-65e6b402c73d'
 ACTIONS = '9a5e0004-24dc-4d20-8aa1-65e6b402c73d'
 
 
+class TransferError(Exception):
+    """The display responded but did not accept the transfer."""
+
+
 def packets(frame: bytes, frame_id: int, epoch: int, persist: bool = False, chunk: int = 173, rotation: int = 0, theme='light'):
     if rotation not in (0, 1, 2, 3) or len(frame) != (15000 if rotation % 2 else FRAME_BYTES):
         raise ValueError('Invalid framebuffer size')
@@ -97,17 +101,54 @@ class BleWorker(QThread):
             self.deletion.emit(action, event_id)
         return True
 
-    async def wait_ack(self, client, transfer_id, crc, expected_code):
-        for _ in range(60):
+    async def wait_ack(self, client, transfer_id, crc, expected_code, attempts=60):
+        for _ in range(attempts):
             ack = await asyncio.wait_for(client.read_gatt_char(STATUS), timeout=8)
             if len(ack) >= 9:
                 code, received_id, received_crc = struct.unpack('<BII', ack[:9])
                 if received_id == transfer_id and code == expected_code and received_crc == crc:
                     return
                 if received_id == transfer_id and code >= 128:
-                    raise RuntimeError(f'日历屏拒绝了数据（{code}）')
+                    raise TransferError(f'日历屏拒绝了数据（{code}）')
             await asyncio.sleep(0.1)
-        raise TimeoutError('日历屏未确认同步结果')
+        raise TransferError(f'日历屏未确认同步状态（{expected_code}）')
+
+    async def transfer(self, client, characteristic, stream, transfer_id, crc, ready, actions=None):
+        # A successful GATT write does not guarantee the firmware accepted the header.
+        header = next(stream)
+        for attempt in range(3):
+            if self.isInterruptionRequested():
+                return False
+            await asyncio.wait_for(client.write_gatt_char(characteristic, header, response=True), timeout=8)
+            try:
+                await self.wait_ack(client, transfer_id, 0, ready, attempts=3)
+                break
+            except TransferError as error:
+                logging.warning('Calendar BLE header attempt %d: %s', attempt + 1, error)
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(0.5)
+        for index, packet in enumerate(stream, 1):
+            if self.isInterruptionRequested():
+                return False
+            await asyncio.wait_for(client.write_gatt_char(characteristic, packet, response=True), timeout=8)
+            if actions is not None and index % 16 == 0:
+                await self.poll_actions(client, actions)
+        await self.wait_ack(client, transfer_id, crc, ready + 1)
+        logging.info('Calendar BLE %s confirmed', 'frame' if ready == 1 else 'snapshot')
+        return True
+
+    async def send_transfer(self, *args):
+        try:
+            return await self.transfer(*args)
+        except TransferError as error:
+            logging.warning('Calendar BLE retry on existing link: %s', error)
+            self.status.emit('日历屏已连接 · 同步未确认，正在重试')
+            for _ in range(10):
+                if self.isInterruptionRequested():
+                    break
+                await asyncio.sleep(0.5)
+            return False
 
     def run(self):
         try:
@@ -167,12 +208,10 @@ class BleWorker(QThread):
                             transfer_id = int(time.time() * 1000) & 0xffffffff
                             chunk = min(171, max(11, client.mtu_size - 12))
                             self.status.emit('正在同步设备提醒列表…')
-                            for packet in snapshot_packets(raw, transfer_id, chunk):
-                                if self.isInterruptionRequested():
-                                    return
-                                await asyncio.wait_for(client.write_gatt_char(characteristic, packet, response=True), timeout=8)
-                            await self.wait_ack(client, transfer_id, zlib.crc32(raw), 4)
-                            sent_snapshot = metadata_version
+                            stream = snapshot_packets(raw, transfer_id, chunk)
+                            if await self.send_transfer(client, characteristic, stream, transfer_id, zlib.crc32(raw), 3):
+                                sent_snapshot = metadata_version
+                                await asyncio.sleep(0.6)
                             continue
                         if current and current[0] != sent_version:
                             version, frame, persist, rotation, theme = current
@@ -180,15 +219,10 @@ class BleWorker(QThread):
                             logging.info('BLE frame mtu=%d payload=%d bytes=%d rotation=%d', client.mtu_size, chunk, len(frame), rotation)
                             frame_id = int(time.time() * 1000) & 0xffffffff
                             self.status.emit('正在同步日历…')
-                            for index, packet in enumerate(packets(frame, frame_id, int(time.time()), persist, chunk, rotation, theme)):
-                                if self.isInterruptionRequested():
-                                    return
-                                await asyncio.wait_for(client.write_gatt_char(characteristic, packet, response=True), timeout=8)
-                                if index and index % 16 == 0:
-                                    await self.poll_actions(client, actions_char)
-                            # Navigation screens stay visible while the latest
-                            # current-month bitmap is checked and cached.
-                            await self.wait_ack(client, frame_id, zlib.crc32(frame), 2)
+                            stream = packets(frame, frame_id, int(time.time()), persist, chunk, rotation, theme)
+                            if not await self.send_transfer(client, characteristic, stream, frame_id,
+                                                            zlib.crc32(frame), 1, actions_char):
+                                continue
                             sent_version = version
                             self.status.emit('日历屏已同步 · ' + time.strftime('%H:%M'))
                             self.synced.emit()

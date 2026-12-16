@@ -1,19 +1,15 @@
 """Calendar and WeChat pages for the shared DeskBuddy settings window."""
-from dataclasses import replace
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import ImageTk
 import qrcode
 
-from calendar_pet.llm import Ollama, local_url
-from calendar_pet.providers import LABELS, MODEL_FIELDS, PROVIDERS, URL_FIELDS
+from .api_profiles import route_model
 from pc import ui
-from pc.summarizer import api_endpoint
 
 ROTATIONS = ("竖屏 0°", "横屏 90°", "竖屏 180°", "横屏 270°")
 THEMES = {"浅色": "light", "深色": "dark"}
-MODEL_SOURCES = {"沿用共享模型": "myllm", **{LABELS[name]: name for name in PROVIDERS}}
 
 
 class CalendarPreferences:
@@ -21,11 +17,7 @@ class CalendarPreferences:
         self.view, self.calendar = view, calendar
         self.variables = view.app.settings
         settings = calendar.settings
-        self.sources = {provider: (getattr(settings, URL_FIELDS[provider]), getattr(settings, MODEL_FIELDS[provider]))
-                        for provider in PROVIDERS}
-        self.active_provider = settings.provider if settings.provider in MODEL_SOURCES.values() else "myllm"
         self._calendar_page(settings)
-        self._model_section()
         self._wechat_page()
 
     def _calendar_page(self, settings):
@@ -51,97 +43,17 @@ class CalendarPreferences:
         ui.button(actions, "重新搜索日历屏", self.forget).pack(side="left")
         ui.button(actions, "导出日历 .ics", self.export).pack(side="left", padx=self.view.px(8))
 
-    def _model_section(self):
-        section = self.view.section(self.view.model_overrides, "日程理解")
-        self.view.field(section, "calendar_model_source", "日历模型来源", values=tuple(MODEL_SOURCES))
-        self.variables["calendar_model_source"].set(next(label for label, name in MODEL_SOURCES.items() if name == self.active_provider))
-        self.local_model = tk.Frame(section, bg=ui.BG)
-        self.view.field(self.local_model, "calendar_model_url", "本机 API 地址")
-        self.view.field(self.local_model, "calendar_model_name", "本机模型名称")
-        self.local_key = self.view.field(self.local_model, "calendar_model_key", "本机 API 密钥",
-                                         "留空保留已加密保存的密钥。", secret=True)
-        self.detect_button = ui.button(section, "检测日历模型", self.detect)
-        self.detect_button.pack(anchor="w", pady=self.view.px(8))
-        self.model_status = ui.label(section, color=ui.MUTED, size=9, wraplength=self.view.px(555))
-        self.model_status.pack(anchor="w")
-        self.keys = {}
-        self.update_provider(capture=False)
-        self.variables["calendar_model_source"].trace_add("write", self.update_provider)
-
-    def update_provider(self, *_, capture=True):
-        if capture:
-            self.capture_source()
-        self.active_provider = MODEL_SOURCES[self.variables["calendar_model_source"].get()]
-        if self.active_provider == "myllm":
-            self.local_model.pack_forget()
-        else:
-            self.local_model.pack(fill="x", before=self.detect_button)
-            base, model = self.sources[self.active_provider]
-            self.variables["calendar_model_url"].set(base)
-            self.variables["calendar_model_name"].set(model)
-            self.variables["calendar_model_key"].set(self.keys.get(self.active_provider, ""))
-            self.local_key.configure(state="disabled" if self.active_provider == "ollama" else "normal")
-        self.model_status.configure(text="")
-
-    def capture_source(self):
-        if self.active_provider in PROVIDERS:
-            self.sources[self.active_provider] = tuple(self.variables[key].get().strip() for key in
-                                                       ("calendar_model_url", "calendar_model_name"))
-            if self.active_provider != "ollama":
-                self.keys[self.active_provider] = self.variables["calendar_model_key"].get().strip()
-
-    def model_preferences(self, touch_config):
-        self.capture_source()
-        source = self.active_provider
-        result = {"provider": source}
-        if source == "myllm":
-            model = touch_config["llm_model"]
-            if not (touch_config["llm_base_url"] or model):
-                return result | {"shared_api_url": "", "myllm_model": ""}
-            result["shared_api_url"] = api_endpoint(touch_config["llm_base_url"]).removesuffix("/chat/completions")
-        else:
-            base, model = self.sources[source]
-            result[URL_FIELDS[source]] = local_url(base)
-        if not model:
-            raise ValueError("请填写日历模型名称。")
-        result[MODEL_FIELDS[source]] = model
-        return result
-
-    def detect(self):
-        try:
-            config = {key: self.variables[key].get().strip() for key in ("llm_base_url", "llm_model")}
-            candidate = replace(self.calendar.settings, **self.model_preferences(config))
-            api_key = (self.variables["llm_api_key"].get().strip() or None
-                       if candidate.provider == "myllm" else self.keys.get(candidate.provider) or None)
-            client = Ollama(candidate, api_key=api_key)
-        except ValueError as error:
-            self.model_status.configure(text=str(error))
-            return
-        self.detect_button.configure(state="disabled")
-        self.model_status.configure(text="正在读取模型列表…")
-        name = getattr(candidate, MODEL_FIELDS[candidate.provider])
-        self.view.app.background_ai("calendar_models", lambda: (name, client.models()))
-
-    def model_result(self, kind, value):
-        self.detect_button.configure(state="normal")
-        if kind == "calendar_models_error":
-            self.model_status.configure(text=value)
-        else:
-            name, models = value
-            marker = " · 已找到 " + name if any(model["name"] == name for model in models) else " · 请核对当前模型名称"
-            self.model_status.configure(text=f"检测到 {len(models)} 个模型{marker}")
-
-    def values(self, touch_config):
-        return (self.model_preferences(touch_config) | {
+    def values(self, config):
+        routed = route_model(config, "calendar")
+        return {
+            "provider": "myllm", "shared_api_url": routed["llm_base_url"], "myllm_model": routed["llm_model"],
+            "shared_api_key_ref": routed["llm_key_ref"],
             "user_name": self.variables["calendar_user_name"].get().strip(),
             "rotation": ROTATIONS.index(self.variables["calendar_rotation"].get()),
             "theme": THEMES[self.variables["calendar_theme"].get()],
             "ble_enabled": self.variables["calendar_ble_enabled"].get(),
             "autostart": self.variables["calendar_autostart"].get(),
-        }, dict(self.keys))
-
-    def save(self, candidate):
-        self.calendar.request("save", candidate)
+        }
 
     def forget(self):
         self.calendar.request("forget")

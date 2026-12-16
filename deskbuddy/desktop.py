@@ -8,7 +8,6 @@ from threading import Thread
 
 from PySide6.QtCore import QTimer
 
-from calendar_pet import credentials
 from calendar_pet.core import ROOT
 from calendar_pet.native import set_autostart
 from calendar_pet.ui import apply_theme
@@ -74,10 +73,14 @@ class CalendarLink:
                     calendar.panel.show_touch_snapshot(*value)
                 elif command == "panel_note_result":
                     calendar.panel.note_saved(value)
+                elif command == "panel_order_error":
+                    calendar.panel.note_result.setText(value)
                 elif command == "model":
-                    calendar.settings.shared_api_url, calendar.settings.myllm_model = value
+                    calendar.settings.provider = "myllm"
+                    (calendar.settings.shared_api_url, calendar.settings.myllm_model,
+                     calendar.settings.shared_api_key_ref) = value
                 elif command == "save":
-                    self.save_calendar(*value)
+                    self.save_calendar(value)
                     self.publish(calendar)
                     self.events.put(("calendar_saved", calendar.settings.theme))
                 elif command == "forget":
@@ -101,13 +104,10 @@ class CalendarLink:
                 self.events.put(("calendar_error", str(error)))
         self.publish(calendar)
 
-    def save_calendar(self, values, keys):
+    def save_calendar(self, values):
         calendar = self.calendar
         current = calendar.settings
         candidate = replace(current, **values)
-        for provider, key in keys.items():
-            if key:
-                credentials.save(provider, {"api_key": key})
         if not self.offline and current.autostart != candidate.autostart:
             set_autostart(candidate.autostart, ROOT, launcher="DeskBuddy.vbs", name="DeskBuddy")
         candidate.save()
@@ -135,16 +135,57 @@ class CalendarLink:
         desktop.run()
 
     def smoke_test(self, desktop):
-        def check_saved():
+        def choose_model(second=False):
             try:
+                editor = desktop.settings_ui.models
+                if editor.request is not None:
+                    desktop.root.after(80, lambda: choose_model(second))
+                    return
+                selector = editor.model
+                assert str(selector.cget("state")) == "readonly"
+                assert tuple(selector["values"]) == ("shared-test-model", "alternate-model")
+                selector.current(int(second))
+                if not second:
+                    editor.add()
+                    desktop.settings["model_name"].set("日历测试接口")
+                    desktop.settings["model_base"].set("https://calendar.example.test/v1")
+                    editor.refresh()
+                    desktop.root.after(80, lambda: choose_model(True))
+                    return
+                desktop.settings["model_route_calendar"].set("日历测试接口")
+                editor.set_route("calendar")
+                desktop.save_settings()
+                assert desktop.pending_settings is not None
+                desktop.events.put(("hotkeys_ready", None))
+                desktop.root.after(80, check_saved)
+            except Exception:
+                LOG.exception("Model picker smoke test failed")
+                self.request("failure")
+
+        def check_saved():
+            status = desktop.settings_status.get()
+            if status == "正在保存…":
+                desktop.root.after(80, check_saved)
+                return
+            try:
+                assert status == "设置已保存", status
                 assert self.settings.user_name == "测试"
-                assert self.settings.shared_api_url == "https://example.test/v1"
-                assert self.settings.myllm_model == "shared-test-model"
-                assert desktop.repository.snapshot()["config"]["note_limit"] == 15
+                assert self.settings.shared_api_url == "https://calendar.example.test/v1"
+                assert self.settings.myllm_model == "alternate-model"
+                config = desktop.repository.snapshot()["config"]
+                assert config["note_limit"] == 15
+                assert config["llm_model"] == "shared-test-model"
+                assert len(config["model_apis"]) == 2
                 assert desktop.repository.next_operation()["text"] == "悬浮面板测试便签"
                 desktop.show_wechat_login()
                 assert desktop.settings_ui.selected == "wechat"
                 assert desktop.settings_window is window
+                for _ in range(6):
+                    previous_view = desktop.settings_ui
+                    previous_view.close()
+                    assert desktop.settings_window is None
+                    assert not previous_view.traces
+                    desktop.show_settings("api")
             except Exception:
                 LOG.exception("Settings smoke test failed")
                 self.request("failure")
@@ -165,12 +206,10 @@ class CalendarLink:
             assert desktop.verify_button.winfo_ismapped()
             desktop.settings["calendar_user_name"].set("测试")
             desktop.settings["note_limit"].set("15")
-            desktop.settings["llm_base_url"].set("https://example.test/v1")
-            desktop.settings["llm_model"].set("shared-test-model")
-            desktop.save_settings()
-            assert desktop.pending_settings is not None
-            desktop.events.put(("hotkeys_ready", None))
-            desktop.root.after(450, check_saved)
+            desktop.settings["model_base"].set("https://example.test/v1")
+            desktop.show_settings("api")
+            assert desktop.settings_ui.models.request is not None
+            desktop.root.after(80, choose_model)
         except Exception:
             LOG.exception("Settings smoke test failed")
             self.request("failure")

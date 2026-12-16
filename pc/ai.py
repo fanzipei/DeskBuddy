@@ -10,10 +10,11 @@ import re
 import secrets
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 from PIL import Image, ImageDraw, ImageFont
-from deskbuddy.models import api_key_for, is_myllm
-from .summarizer import api_endpoint, NoApiRedirect, ApiResponseError, api_response_error
+from deskbuddy.models import is_myllm
+from deskbuddy.api_profiles import profile_api_key
+from .summarizer import api_endpoint, is_local_api, NoApiRedirect, ApiResponseError, api_response_error
 
 
 SCREENSHOT_PROMPT = (
@@ -43,20 +44,70 @@ SCREENSHOT_PROMPT = (
 
 
 class AiClient:
-    def __init__(self, keys, directory, timeout=45, retries=0):
+    def __init__(self, keys, directory, timeout=45, retries=0, *, api_key=None):
         self.keys=keys
+        self.api_key = api_key
         self.path=Path(directory)/"api-capabilities.json"
         self.timeout, self.retries = timeout, retries
 
+    def key(self, config):
+        return self.api_key if self.api_key is not None else profile_api_key(config, self.path.parent, self.keys)
+
+    def opener(self, base):
+        if is_local_api(base):
+            return build_opener(NoApiRedirect(), ProxyHandler({}))
+        return build_opener(NoApiRedirect())
+
+    def model_records(self, config):
+        base = config["llm_base_url"]
+        url = api_endpoint(base).removesuffix("/chat/completions") + "/models"
+        key = self.key(config)
+        headers = {"Accept": "application/json"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        request = Request(url, headers=headers, method="GET")
+        limit = 1024 * 1024
+        try:
+            with self.opener(base).open(request, timeout=min(self.timeout, 10)) as response:
+                raw = response.read(limit + 1)
+        except HTTPError as exc:
+            status = exc.code
+            exc.close()
+            if status in (401, 403):
+                raise ValueError(f"读取模型列表失败（HTTP {status}），请检查 API 密钥。") from None
+            raise ValueError(f"读取模型列表失败（HTTP {status}），请检查 API 基础地址。") from None
+        except (URLError, TimeoutError):
+            raise ValueError("无法读取模型列表，请检查接口地址和网络后刷新。") from None
+        if len(raw) > limit:
+            raise ValueError("接口返回的模型列表过大。")
+        try:
+            payload = json.loads(raw)
+        except (ValueError, UnicodeError):
+            payload = None
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise ValueError("接口未返回兼容 OpenAI 的模型列表。")
+        return [item for item in payload["data"] if isinstance(item, dict)
+                and isinstance(item.get("id"), str) and item["id"].strip()]
+
+    def models(self, config):
+        return tuple(dict.fromkeys(item["id"] for item in self.model_records(config)))
+
     def signature(self, config):
         base = config["llm_base_url"]
-        values=[api_endpoint(base),config["llm_model"],api_key_for(base, self.keys)]
+        values=[api_endpoint(base),config["llm_model"],self.key(config)]
         return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+    def capability_path(self, signature):
+        return self.path.with_suffix("") / f"{signature}.json"
 
     def verified(self, config, capability="vision"):
         try:
-            state=json.loads(self.path.read_text())
-            return state.get("signature")==self.signature(config) and bool(state.get(capability))
+            signature = self.signature(config)
+            path = self.capability_path(signature)
+            if not path.exists():
+                path = self.path
+            state = json.loads(path.read_text(encoding="utf-8"))
+            return state.get("signature") == signature and bool(state.get(capability))
         except (OSError,ValueError,KeyError):
             return False
 
@@ -72,17 +123,21 @@ class AiClient:
 
     def _complete(self, config, system, content):
         base = config["llm_base_url"]
-        key = api_key_for(base, self.keys)
-        if not key or not config.get("llm_model"):
-            raise ValueError("请先设置大模型 API 地址、模型和密钥。")
+        key = self.key(config)
+        if not config.get("llm_model") or (is_myllm(base) and not key):
+            raise ValueError("请先设置大模型接口、模型及服务所需的密钥。")
         payload={"model":config["llm_model"],"messages":[{"role":"system","content":system},
                  {"role":"user","content":content}],"stream":False}
+        if "news_output_tokens" in config:
+            payload["max_tokens"] = config["news_output_tokens"]
         if is_myllm(base):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
-        request=Request(api_endpoint(base),data=json.dumps(payload,ensure_ascii=False).encode(),
-                        headers={"Content-Type":"application/json","Authorization":"Bearer "+key})
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        request=Request(api_endpoint(base),data=json.dumps(payload,ensure_ascii=False).encode(),headers=headers)
         try:
-            with build_opener(NoApiRedirect()).open(request,timeout=self.timeout) as response:
+            with self.opener(base).open(request, timeout=self.timeout) as response:
                 raw=response.read(256*1024+1)
             if len(raw)>256*1024:
                 raise ValueError("API 返回内容过大。")
@@ -126,9 +181,14 @@ class AiClient:
                 raise ValueError("API 未正确识别测试图片，不能启用截图识别。")
             result["vision"]=True
         finally:
-            temporary=self.path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(result),encoding="utf-8")
-            temporary.replace(self.path)
+            path = self.capability_path(signature)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(f".{secrets.token_hex(8)}.tmp")
+            try:
+                temporary.write_text(json.dumps(result), encoding="utf-8")
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
         return result
 
     def screenshot_note(self, config, image):

@@ -85,6 +85,9 @@ class Bridge:
             try:
                 status=json.loads((self.repository.directory/"news-recommendation-status.json").read_text(encoding="utf8"))
                 last_collection=status.get("collected_at",status.get("updated",last_collection))
+                # Retry interrupted model work on startup after configuration or service recovery.
+                if status.get("state") in ("error", "running") and status.get("stage") in ("selecting", "translating", "summarizing"):
+                    last_collection = 0
             except (OSError,ValueError,TypeError):
                 pass
             age = time.time()-last_collection
@@ -214,6 +217,37 @@ class Bridge:
             LOG.exception("BLE worker stopped")
             self.events.put(("error", "蓝牙后台程序已停止，请重新启动程序。"))
 
+    async def sync_edit(self, protocol, operation, limit):
+        # Firmware deduplicates note IDs. Keep the same replacement ID across retries.
+        notes = {n["id"]: n for n in self.repository.snapshot()["notes"]}
+        original = operation["original_id"]
+        replacement = operation["id"]
+        remove = {"op": "delete", "id": original}
+        full = len(notes) >= limit
+        if full and replacement not in notes:
+            if original not in notes:
+                return {"error": "edit_full"}
+            reply = await protocol.request(remove)
+            if not reply.get("ok") and reply.get("error") != "not_found":
+                return reply
+        if replacement not in notes:
+            reply = await protocol.request({"op": "add", "id": replacement,
+                                            "created": operation["created"], "text": operation["text"]})
+            if not reply.get("ok"):
+                return reply
+        if operation["pinned"]:
+            reply = await protocol.request({"op": "pin", "id": replacement, "pinned": True})
+            if not reply.get("ok"):
+                return reply
+        if original in notes and (not full or replacement in notes):
+            return await protocol.request(remove)
+        return {"ok": True}
+
+    def apply_state(self, state):
+        self.repository.apply_state(state)
+        self.events.put(("touch_battery", state.get("battery")))
+        self.battery_due = time.monotonic() + 120
+
     async def main(self):
         self.loop, self.wakeup = asyncio.get_running_loop(), asyncio.Event()
         while not self.stopping.is_set():
@@ -238,9 +272,17 @@ class Bridge:
                     state = await protocol.request({"op": "state"})
                     if not state.get("ok"):
                         raise RuntimeError("设备状态读取失败。")
-                    if state.get("hardware")=="waveshare-touch-lcd-3.49-v2" and not state.get("notes") and self.repository.snapshot()["notes"]:
+                    pending = self.repository.next_operation()
+                    cached = self.repository.snapshot()
+                    deleting = {op["id"] for op in cached["outbox"] if op["op"] == "delete"}
+                    recovering_edit = (pending and pending["op"] == "edit" and
+                                       len(cached["notes"]) == 1 and
+                                       self.repository.note(pending["original_id"]))
+                    if (state.get("hardware")=="waveshare-touch-lcd-3.49-v2" and not state.get("notes")
+                            and any(n["id"] not in deleting for n in cached["notes"]) and not recovering_edit):
                         raise RuntimeError("新触摸屏尚未迁移便签；请先运行 tools/migrate-touch349.py，PC 便签已保留。")
-                    self.repository.apply_state(state)
+                    self.apply_state(state)
+                    LOG.info("Touch screen battery: %s", (state.get("battery") or {}).get("percent"))
                     cached_news = await protocol.request({"op": "news_get"}, timeout=90)
                     if cached_news.get("ok"):
                         self.repository.adopt_device_news(cached_news["items"])
@@ -316,23 +358,29 @@ class Bridge:
                                 self.events.put(("status", "设备操作失败：" + str(reply.get("error"))))
                             else:
                                 state = await protocol.request({"op": "state"})
-                                self.repository.apply_state(state)
+                                self.apply_state(state)
                                 self.events.put(("changed", None))
                         operation = self.repository.next_operation()
                         if operation and active_limit == desired_limit and blocked != (operation["qid"], self.retry_version):
-                            packet = {k: v for k, v in operation.items() if k != "qid"}
-                            reply = await protocol.request(packet)
+                            if operation["op"] == "edit":
+                                reply = await self.sync_edit(protocol, operation, active_limit)
+                            else:
+                                packet = {k: v for k, v in operation.items() if k != "qid"}
+                                reply = await protocol.request(packet)
                             if reply.get("ok") or reply.get("error") == "not_found":
                                 # Refresh device state before retiring the outbox entry. A retry is idempotent.
                                 state = await protocol.request({"op": "state"})
                                 if not state.get("ok"):
                                     raise RuntimeError("同步设备状态失败。")
-                                self.repository.apply_state(state)
+                                self.apply_state(state)
                                 self.repository.acknowledge(operation["qid"])
                                 self.events.put(("delivered", operation))
                                 blocked = None
                                 continue
-                            if reply.get("error") == "all_pinned":
+                            if reply.get("error") == "edit_full":
+                                blocked = (operation["qid"], self.retry_version)
+                                self.events.put(("status", "原便签已移除，小屏已满。修改已暂存，请腾出一条便签空间。"))
+                            elif reply.get("error") == "all_pinned":
                                 blocked = (operation["qid"], self.retry_version)
                                 self.events.put(("status", f"设备的 {desired_limit} 条便签均已置顶；请删除或取消置顶，待发送便签会继续同步。"))
                             else:
@@ -356,6 +404,11 @@ class Bridge:
                                 raise RuntimeError("新闻同步失败：" + str(reply.get("error")))
                             news_sent = news_revision
                             self.events.put(("news_status", "新闻已同步到小伴侣"))
+                        if time.monotonic() >= self.battery_due:
+                            state = await protocol.request({"op": "state"})
+                            if state.get("ok"):
+                                self.events.put(("touch_battery", state.get("battery")))
+                            self.battery_due = time.monotonic() + 120
                         self.wakeup.clear()
                         try:
                             await asyncio.wait_for(self.wakeup.wait(), 1)

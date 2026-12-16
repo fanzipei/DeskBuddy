@@ -97,7 +97,7 @@ class Controller(QObject):
         tip = 'DeskBuddy · 拖动移动\n悬停看日历 · 点击记日程'
         self.pet.setToolTip(tip + (f' · {self.calendar_shortcut}' if self.calendar_shortcut else ''))
         self.tray = QSystemTrayIcon(app_icon(), self)
-        self.tray.setToolTip('日历搭子 · Ctrl+Alt+P 记一件事')
+        self.tray.setToolTip('日历搭子 · Ctrl+Alt+P 记日程')
         self.tray.setContextMenu(self.make_menu())
         self.tray.activated.connect(self.tray_activated)
         if not embedded:
@@ -168,7 +168,7 @@ class Controller(QObject):
 
     def make_menu(self):
         menu = QMenu()
-        compose = '记一件事' + (f'  {self.calendar_shortcut}' if self.calendar_shortcut else '')
+        compose = '记日程' + (f'  {self.calendar_shortcut}' if self.calendar_shortcut else '')
         if self.desktop:
             menu.addAction('写便签', self.show_note_panel)
         for text, fn in [(compose, self.show_composer), ('查看日历', self.show_calendar),
@@ -193,6 +193,8 @@ class Controller(QObject):
         self.settings.save()
 
     def show_calendar(self):
+        if QApplication.activeModalWidget() is not None:
+            return
         if self.editor_dialog and self.editor_dialog.isVisible(): return
         if self.overlays or self.composer.isVisible() or self.pet.drag_start is not None:
             return
@@ -213,7 +215,8 @@ class Controller(QObject):
         self.leave_count = 0
 
     def check_hover(self):
-        if not self.panel.isVisible() or self.panel.editing_note():
+        if (not self.panel.isVisible() or self.panel.editing_note() or
+                QApplication.activePopupWidget() or QApplication.activeModalWidget()):
             return
         point = QCursor.pos()
         in_pet = self.pet.frameGeometry().adjusted(-15, -15, 15, 15).contains(point)
@@ -246,6 +249,27 @@ class Controller(QObject):
         self.composer.activateWindow()
         self.composer.edit.setFocus()
 
+    def apply_panel_action(self, action):
+        changed, _ = self.store.apply([action])
+        self.refresh(True)
+        verb = '已删除' if action['kind'] == 'delete' else '已修改'
+        message = verb + '：' + event_label(changed[0])
+        self.composer.feedback.setText(message + ' · 可点“撤销上次”恢复。')
+        self.notify('日历已更新', message)
+
+    def delete_event(self, occurrence):
+        original = next((event for event in self.store.all() if event.id == occurrence.id), None)
+        if original is None:
+            self.refresh()
+            return
+        scope = '整个重复日程系列' if original.recurrence != 'none' else '日程'
+        if self.panel.confirm_delete(scope, original.title):
+            try:
+                self.apply_panel_action({'kind': 'delete', 'event_id': original.id,
+                                         '_expected_event': asdict(original)})
+            except (Clarification, ValueError, OSError) as error:
+                QMessageBox.warning(self.panel, '删除日程失败', str(error))
+
     def show_editor(self, occurrence):
         if self.editor_dialog and self.editor_dialog.isVisible():
             self.editor_dialog.raise_(); self.editor_dialog.activateWindow(); return
@@ -253,14 +277,7 @@ class Controller(QObject):
         if original is None:
             self.notify('日程已变化', '这条日程已删除，请刷新后选择。'); self.refresh(); return
         self.panel.hide(); self.hover_timer.stop()
-        def apply(action):
-            changed, duplicates = self.store.apply([action])
-            self.refresh(True)
-            verb = '已删除' if action['kind'] == 'delete' else '已修改'
-            message = verb + '：' + event_label(changed[0])
-            self.composer.feedback.setText(message + ' · 可点“撤销上次”恢复。')
-            self.notify('日历已更新', message)
-        dialog = EventEditor(original, apply, occurrence)
+        dialog = EventEditor(original, self.apply_panel_action, occurrence)
         screen = self.app.screenAt(QCursor.pos()) or self.app.primaryScreen()
         area = screen.availableGeometry()
         dialog.resize(min(dialog.width(), area.width() - 32), min(dialog.height(), area.height() - 64))
@@ -455,7 +472,6 @@ class Controller(QObject):
     def on_ble_status(self, status):
         self.ble_status = status
         (DATA / 'connection.json').write_text(json.dumps({'status': status, 'time': now().isoformat()}, ensure_ascii=False), 'utf-8')
-        self.panel.connection.setToolTip(status)
         if self.settings_dialog:
             self.settings_dialog.status.setText(status)
 

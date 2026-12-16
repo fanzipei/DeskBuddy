@@ -3,16 +3,25 @@ import argparse
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+import faulthandler
 import hashlib
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import sys
+import os
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_CALENDAR = ROOT.parent / "桌面日历"
 LOG = logging.getLogger("deskbuddy")
+_fault_log = None
+
+
+def enable_crash_log():
+    global _fault_log
+    _fault_log = (ROOT / "logs" / "deskbuddy-crash.log").open("a", encoding="utf-8", buffering=1)
+    faulthandler.enable(file=_fault_log, all_threads=True)
 
 
 @contextmanager
@@ -86,6 +95,9 @@ def run(args, directory):
         if not args.smoke_test and (not available or legacy_calendar_running()):
             QMessageBox.information(None, "DeskBuddy", "请先从托盘退出原来的日历搭子和触屏小伴侣，再启动 DeskBuddy。")
             return 1
+        if not args.smoke_test:
+            enable_crash_log()
+            LOG.info("DeskBuddy started (pid=%s, Python %s)", os.getpid(), sys.version.split()[0])
         import_calendar(directory / "empty-legacy" if args.smoke_test else LEGACY_CALENDAR / "data",
                         calendar_data, directory)
         QLocalServer.removeServer(key)
@@ -119,8 +131,11 @@ def run(args, directory):
                 calendar.panel.note_edit.setPlainText("悬浮面板测试便签")
                 calendar.panel.send_note()
             QTimer.singleShot(220, check_note_panel)
-            QTimer.singleShot(5000, lambda: app.exit(1))
-        return app.exec()
+            QTimer.singleShot(15000, lambda: app.exit(1))
+        result = app.exec()
+        if not args.smoke_test:
+            LOG.info("DeskBuddy event loop exited (pid=%s, status=%s)", os.getpid(), result)
+        return result
 
 
 def main():
@@ -137,10 +152,13 @@ def main():
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         if args.smoke_test:
-            import os
+            from unittest.mock import patch
+            from pc.ai import AiClient
+
             with TemporaryDirectory(prefix="deskbuddy-smoke-") as directory:
                 os.environ["CALENDAR_PET_DATA"] = str(Path(directory) / "calendar")
-                return run(args, Path(directory))
+                with patch.object(AiClient, "models", return_value=("shared-test-model", "alternate-model")):
+                    return run(args, Path(directory))
         return run(args, ROOT / "data")
     except Exception:
         LOG.exception("DeskBuddy startup failed")

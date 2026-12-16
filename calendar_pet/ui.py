@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import calendar
+import ctypes
 from datetime import date, timedelta
 import math
 import re
+import sys
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAbstractTextDocumentLayout, QTextDocument, QTextOption
+from PySide6.QtWidgets import QMessageBox, QStyledItemDelegate
 from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
 from PySide6.QtWidgets import (QApplication, QCalendarWidget, QCheckBox, QComboBox, QDialog, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton,
@@ -28,6 +32,8 @@ QPushButton:hover { background: #e0ebda; }
 QPushButton:disabled { color: #99a69b; background: #f0f1eb; }
 QPushButton#primary { background: #345e4f; color: white; }
 QPushButton#primary:hover { background: #264c3e; }
+QPushButton#deleteNote { background: #b54a43; color: white; }
+QPushButton#deleteNote:hover { background: #983b35; }
 QPushButton#plain { background: transparent; color: #7c8b7c; padding: 5px 10px; }
 QTextEdit, QLineEdit, QComboBox, QDateEdit, QTimeEdit, QSpinBox { background: white; border: 1px solid #dbe4d8; border-radius: 10px; padding: 10px; selection-background-color: #d7e7c9; }
 QTextEdit:focus, QLineEdit:focus { border: 1px solid #82a47c; }
@@ -85,28 +91,24 @@ class DeviceStatus(QWidget):
         self.controller = controller
         self.connected, self.percent = False, -1
         self.setFixedHeight(27)
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.update)
-        self.timer.start(1000)
-        self.setToolTip('北京时间 · 蓝牙图标带斜线表示断开 · 电池电量由设备电压估算')
+        self.setToolTip('蓝牙图标带斜线表示断开 · 电池电量由设备电压估算')
 
     def set_link(self, connected):
         self.connected = connected
         if not connected:
             self.percent = -1
+            self.setToolTip('蓝牙未连接')
         self.update()
 
     def set_battery(self, millivolts, percent):
         self.percent = percent
-        self.setToolTip(f'北京时间 · 日历屏电压 {millivolts / 1000:.2f} V · 电量为电压估算值')
+        self.setToolTip(f'电压 {millivolts / 1000:.2f} V · 电量为电压估算值' if percent >= 0 else '暂无电量数据')
         self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(self.palette().windowText().color(), 1.6))
-        p.setFont(QFont('Microsoft YaHei UI', 11))
-        p.drawText(0, 19, now().strftime('%H:%M:%S'))
         x = self.width() - 155
         p.drawLine(x + 5, 3, x + 5, 23)
         p.drawLine(x + 5, 3, x + 12, 9)
@@ -318,6 +320,36 @@ class Calendar(QCalendarWidget):
             p.restore()
 
 
+class NoteDelegate(QStyledItemDelegate):
+    def document(self, index):
+        view = self.parent()
+        doc = QTextDocument()
+        doc.setDefaultFont(view.font())
+        doc.setDocumentMargin(0)
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(option)
+        doc.setPlainText(index.data())
+        doc.setTextWidth(max(1, view.viewport().width() - 24))
+        return doc
+
+    def sizeHint(self, option, index):
+        return QSize(self.parent().viewport().width(), math.ceil(self.document(index).size().height()) + 26)
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QApplication.palette().button())
+        painter.drawRoundedRect(option.rect.adjusted(0, 3, 0, -3), 9, 9)
+        painter.translate(option.rect.left() + 12, option.rect.top() + 13)
+        context = QAbstractTextDocumentLayout.PaintContext()
+        context.palette = QApplication.palette()
+        doc = self.document(index)
+        doc.documentLayout().draw(painter, context)
+        painter.restore()
+
+
 class CalendarPanel(QWidget):
     def __init__(self, controller):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
@@ -338,12 +370,6 @@ class CalendarPanel(QWidget):
         top.addStretch()
         top.addWidget(button('设置', controller.show_settings, 'plain'))
         layout.addLayout(top)
-        actions = QHBoxLayout()
-        self.add_button = button('＋ 记日程', self.add, 'primary')
-        actions.addWidget(self.add_button, 1)
-        if self.touch_enabled:
-            actions.addWidget(button('＋ 写便签', self.write_note), 1)
-        layout.addLayout(actions)
         self.tabs = QTabWidget()
         self.tabs.setObjectName('buddyTabs')
         layout.addWidget(self.tabs, 1)
@@ -363,21 +389,71 @@ class CalendarPanel(QWidget):
         calendar_layout.addLayout(row)
         self.agenda = QListWidget()
         self.agenda.itemDoubleClicked.connect(self.edit_selected)
+        self.enable_item_menu(self.agenda)
         calendar_layout.addWidget(self.agenda, 1)
-        footer = QHBoxLayout()
-        self.connection = label('日历屏', 'muted')
-        footer.addWidget(self.connection, 1)
-        self.edit_button = button('编辑日程', lambda: self.edit_selected(self.agenda.currentItem()), 'plain')
-        self.edit_button.setEnabled(False)
-        footer.addWidget(self.edit_button)
-        calendar_layout.addLayout(footer)
-        self.agenda.currentItemChanged.connect(lambda current, previous: self.edit_button.setEnabled(
-            bool(current and current.data(Qt.ItemDataRole.UserRole))))
+        self.add_button = button('＋ 记日程', self.add, 'primary')
+        calendar_layout.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignRight)
         self.device_status = DeviceStatus(controller)
         calendar_layout.addWidget(self.device_status)
         if self.touch_enabled:
             self._build_touch_page()
             self.tabs.currentChanged.connect(self.refresh_touch)
+
+    def enable_item_menu(self, view):
+        view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        view.customContextMenuRequested.connect(lambda pos: self.item_menu(view, pos))
+
+    def item_menu(self, view, pos):
+        item = view.itemAt(pos)
+        target = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not target:
+            return
+        is_note = view is not self.agenda
+        if is_note and self.note_pending is not None:
+            return
+        menu = QMenu(self)
+        edit = menu.addAction('编辑')
+        delete = menu.addAction('删除')
+        action = menu.exec(view.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+        if action == edit:
+            if is_note:
+                current = next((view.item(i) for i in range(view.count())
+                                if view.item(i).data(Qt.ItemDataRole.UserRole) == target), None)
+                if current:
+                    self.edit_note(current)
+            else:
+                self.controller.show_editor(target)
+        elif action == delete:
+            if is_note:
+                self.delete_note(target)
+            else:
+                self.controller.delete_event(target)
+
+    def confirm_delete(self, kind, text):
+        dialog = QMessageBox(self)
+        dialog.setOption(QMessageBox.Option.DontUseNativeDialog)
+        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setWindowTitle('删除' + kind)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(f'确定删除{kind}吗？')
+        dialog.setInformativeText(text[:90] + ('…' if len(text) > 90 else ''))
+        remove = dialog.addButton('删除', QMessageBox.ButtonRole.DestructiveRole)
+        cancel = dialog.addButton('取消', QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.show()
+        if sys.platform == 'win32':
+            # Native dialog creation can drop Qt's topmost flag on Windows.
+            hwnd_topmost = ctypes.c_void_p(-1)
+            ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(int(dialog.winId())), hwnd_topmost,
+                                              0, 0, 0, 0, 0x0001 | 0x0002)
+        dialog.raise_()
+        dialog.activateWindow()
+        dialog.exec()
+        confirmed = dialog.clickedButton() == remove
+        dialog.deleteLater()
+        return confirmed
 
     def _build_touch_page(self):
         self.touch_page = QWidget()
@@ -394,11 +470,20 @@ class CalendarPanel(QWidget):
         self.note_edit.setFixedHeight(106)
         self.note_edit.textChanged.connect(self.note_changed)
         self.note_pending = None
+        self.edit_id = None
+        self.note_draft = ''
+        self.note_rows = None
         layout.addWidget(self.note_edit)
         row = QHBoxLayout()
         self.note_result = label('', 'muted')
         self.note_result.setWordWrap(True)
         row.addWidget(self.note_result, 1)
+        self.delete_button = button('删除便签', lambda: self.delete_note(self.edit_id), 'deleteNote')
+        self.delete_button.hide()
+        row.insertWidget(0, self.delete_button)
+        self.cancel_edit = button('取消', self.finish_edit)
+        self.cancel_edit.hide()
+        row.addWidget(self.cancel_edit)
         self.send_button = button('保存到小屏', self.send_note, 'primary')
         self.send_button.setEnabled(False)
         row.addWidget(self.send_button)
@@ -406,9 +491,63 @@ class CalendarPanel(QWidget):
         QShortcut(QKeySequence('Ctrl+Return'), self.note_edit, activated=self.send_note)
         layout.addWidget(label('最近便签', 'eyebrow'))
         self.recent_notes = QListWidget()
-        self.recent_notes.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.recent_notes.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.recent_notes.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.recent_notes.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.recent_notes.setItemDelegate(NoteDelegate(self.recent_notes))
+        self.recent_notes.itemDoubleClicked.connect(self.edit_note)
+        self.enable_item_menu(self.recent_notes)
+        self.recent_notes.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.recent_notes.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.recent_notes.model().rowsMoved.connect(self.notes_moved)
         self.recent_notes.addItem('还没有便签')
         layout.addWidget(self.recent_notes, 1)
+        self.touch_device_status = DeviceStatus(self.controller)
+        layout.addWidget(self.touch_device_status)
+
+    def notes_moved(self, *_):
+        rows = [(self.recent_notes.item(i).data(Qt.ItemDataRole.UserRole), self.recent_notes.item(i).text())
+                for i in range(self.recent_notes.count())]
+        if rows != self.note_rows:
+            self.note_rows = rows
+            self.controller.desktop.events.put(('panel_order', [key for key, _ in rows]))
+
+    def delete_note(self, identifier):
+        if not identifier or self.note_pending is not None:
+            return
+        text = dict(self.note_rows or []).get(identifier)
+        if text is None:
+            self.note_result.setText('便签已移除。')
+            return
+        if self.confirm_delete('便签', text):
+            self.set_pending(('delete', identifier))
+            self.controller.desktop.events.put(('panel_delete', identifier))
+
+    def edit_note(self, item):
+        identifier = item.data(Qt.ItemDataRole.UserRole)
+        if not identifier or self.note_pending is not None:
+            return
+        if self.edit_id is not None:
+            if self.edit_id != identifier:
+                self.note_result.setText('请先保存或取消当前编辑。')
+            return
+        self.note_draft = self.note_edit.toPlainText()
+        self.edit_id = identifier
+        self.note_edit.setPlainText(item.text())
+        self.note_result.clear()
+        self.delete_button.show()
+        self.cancel_edit.show()
+        self.send_button.setText('保存修改')
+        self.write_note()
+
+    def finish_edit(self):
+        self.edit_id = None
+        self.note_edit.setPlainText(self.note_draft)
+        self.note_draft = ''
+        self.note_result.clear()
+        self.delete_button.hide()
+        self.cancel_edit.hide()
+        self.send_button.setText('保存到小屏')
 
     def write_note(self):
         self.tabs.setCurrentWidget(self.touch_page)
@@ -421,26 +560,51 @@ class CalendarPanel(QWidget):
     def send_note(self):
         if not self.send_button.isEnabled():
             return
-        self.note_pending = self.note_edit.toPlainText()
+        self.set_pending(('save', self.edit_id))
+        self.controller.desktop.events.put(('panel_note', (self.edit_id, self.note_edit.toPlainText())))
+
+    def set_pending(self, operation):
+        self.note_pending = operation
+        self.note_edit.setReadOnly(operation is not None)
+        self.cancel_edit.setEnabled(operation is None)
+        self.delete_button.setEnabled(operation is None)
         self.note_changed()
-        self.note_result.setText('正在保存…')
-        self.controller.desktop.events.put(('panel_note', self.note_pending))
 
     def note_saved(self, error):
-        if not error and self.note_edit.toPlainText() == self.note_pending:
-            self.note_edit.clear()
-        self.note_pending = None
-        self.note_changed()
-        self.note_result.setText(error or '已保存，触屏连接后同步。')
+        operation, identifier = self.note_pending
+        self.set_pending(None)
+        if not error and (operation == 'save' or self.edit_id == identifier):
+            self.finish_edit()
+        self.note_result.setText(error or ('已删除。' if operation == 'delete' else '已保存。'))
 
     def refresh_touch(self, *_):
         if self.tabs.currentWidget() is self.touch_page and self.controller.desktop:
             self.controller.desktop.events.put(('panel_snapshot', None))
 
-    def show_touch_snapshot(self, connected, pending, unread, notes):
-        self.touch_status.setText(f'触屏{"已连接" if connected else "未连接"}  ·  {pending} 条待同步  ·  {unread} 条未读新闻')
+    def show_touch_snapshot(self, connected, pending, unread, notes, battery):
+        self.touch_status.setText(f'{pending} 条待同步  ·  {unread} 条未读新闻')
+        self.touch_device_status.set_link(connected)
+        if connected:
+            battery = battery or {}
+            percent = battery.get('percent') if battery.get('valid') else None
+            self.touch_device_status.set_battery(battery.get('millivolts', 0), percent if percent is not None else -1)
+        if notes == self.note_rows:
+            return
+        self.note_rows = notes
+        scroll = self.recent_notes.verticalScrollBar()
+        position = scroll.value()
         self.recent_notes.clear()
-        self.recent_notes.addItems(notes or ['还没有便签'])
+        for identifier, text in notes:
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, identifier)
+            item.setToolTip('双击编辑 · 右键操作 · 拖动排序')
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
+            self.recent_notes.addItem(item)
+        if not notes:
+            self.recent_notes.addItem('还没有便签')
+            self.recent_notes.item(0).setFlags(Qt.ItemFlag.NoItemFlags)
+        self.recent_notes.doItemsLayout()
+        scroll.setValue(position)
 
     def editing_note(self):
         return (self.touch_enabled and self.tabs.currentWidget() is self.touch_page
@@ -528,7 +692,7 @@ class Composer(QDialog):
     def __init__(self, controller):
         super().__init__(None, Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Dialog)
         self.controller = controller
-        self.setWindowTitle('DeskBuddy · 记一件事')
+        self.setWindowTitle('DeskBuddy · 记日程')
         self.setWindowIcon(app_icon())
         self.setMinimumSize(570, 470)
         self.resize(600, 530)
@@ -543,7 +707,7 @@ class Composer(QDialog):
         layout.setContentsMargins(28, 25, 28, 25)
         layout.setSpacing(14)
         row = QHBoxLayout()
-        row.addWidget(label('记一件事', 'heading'))
+        row.addWidget(label('记日程', 'heading'))
         row.addStretch()
         row.addWidget(label('Ctrl + Alt + P 随时唤醒', 'muted'))
         layout.addLayout(row)

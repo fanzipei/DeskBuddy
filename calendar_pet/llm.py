@@ -8,7 +8,8 @@ import re
 from urllib.parse import urlparse
 
 import httpx
-from deskbuddy.models import api_key_for, is_myllm
+from deskbuddy.models import is_myllm
+from deskbuddy.api_profiles import profile_api_key
 from pc.secrets import ApiKeyStore
 from pc.summarizer import api_endpoint
 
@@ -120,7 +121,11 @@ class Ollama:
     def headers(self):
         if self.settings.provider == 'myllm':
             base = self.settings.shared_api_url
-            key = api_key_for(base, ApiKeyStore(DATA.parent)) if self.api_key is None or is_myllm(base) else self.api_key
+            config = {"llm_base_url": base}
+            if self.settings.shared_api_key_ref is not None:
+                config["llm_key_ref"] = self.settings.shared_api_key_ref
+            key = (profile_api_key(config, DATA.parent, ApiKeyStore(DATA.parent))
+                   if self.api_key is None or is_myllm(base) else self.api_key)
             if not key and is_myllm(base):
                 raise ValueError('请在 Windows 环境变量中配置 MYLLM_API_KEY。')
             return {'Authorization': 'Bearer ' + key} if key else {}

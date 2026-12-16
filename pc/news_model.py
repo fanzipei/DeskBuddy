@@ -6,14 +6,16 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, ProxyHandler, build_opener
 
 from .ai import AiClient
+from .news_context import NewsContext
 from .secrets import ApiKeyStore
-from .summarizer import NoApiRedirect, api_response_error
+from .summarizer import NoApiRedirect, api_response_error, is_local_api
 from .news_model_config import is_local, local_base, model_name, validate
 
 
 class NewsModelClient:
     def __init__(self, keys, directory, local_keys=None):
         self.cloud=AiClient(keys,directory,timeout=120,retries=1)
+        self.context = NewsContext(self.cloud)
         self.local_keys=local_keys or ApiKeyStore(directory,"news-local-api-key.dpapi")
 
     def _request(self, config, suffix, payload=None, timeout=None):
@@ -46,12 +48,33 @@ class NewsModelClient:
             raise ValueError("本地地址未返回模型 JSON，请填写推理 API 地址，勿填写聊天网页地址。") from None
 
     def complete(self, config, system, content):
-        return self._complete(config,system,content,json_mode=True)
+        if "model_api_id" in config and content.startswith("{"):
+            payload = json.loads(content)
+            if "headlines" in payload or "feedback" in payload:
+                return self.context.structured(config, system, payload, self._json_request)
+        return self._json_request(config, system, content)
+
+    def _json_request(self, config, system, content):
+        return self._complete(config, system, content, json_mode=True)
 
     def complete_text(self, config, system, content):
+        if "model_api_id" in config and content.startswith("{"):
+            payload = json.loads(content)
+            if "body" in payload:
+                return self.context.article(config, system, payload, self._text_request)
+        return self._text_request(config, system, content)
+
+    def _text_request(self, config, system, content):
         return self._complete(config,system,content,json_mode=False)
 
     def _complete(self, config, system, content, json_mode):
+        if "model_api_id" in config and is_local_api(config["llm_base_url"]):
+            client = AiClient(self.cloud.keys, self.cloud.path.parent,
+                              timeout=config.get("news_model_timeout", 300))
+            text = re.sub(r"^\s*<think>.*?</think>\s*", "", client.complete(config, system, content), flags=re.S).strip()
+            if not text:
+                raise ValueError("本地模型未返回正文。")
+            return text
         if not is_local(config):return self.cloud.complete(config,system,content)
         validate(config,require_model=True)
         payload={"model":model_name(config),"messages":[{"role":"system","content":system},{"role":"user","content":content}],"stream":False}

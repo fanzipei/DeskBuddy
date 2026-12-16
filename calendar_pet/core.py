@@ -35,6 +35,7 @@ class Settings:
     provider: str = 'ollama'
     myllm_model: str = MYLLM_MODEL
     shared_api_url: str = MYLLM_URL
+    shared_api_key_ref: str | None = None
     unsloth_url: str = 'http://127.0.0.1:8888'
     unsloth_model: str = 'default'
     strata_url: str = 'http://127.0.0.1:8080'

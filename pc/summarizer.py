@@ -47,13 +47,25 @@ def config_signature(config):
     return model_signature(config)
 
 
+def is_local_api(base):
+    hostname = urlsplit(base).hostname
+    if hostname == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    return address.is_private and not (address.is_unspecified or address.is_multicast)
+
+
 def api_endpoint(base):
     base = base.strip().rstrip("/")
     p = urlsplit(base)
-    if p.username or p.password or p.query or p.fragment or not p.hostname:
+    if p.username or p.password or p.query or p.fragment or not p.hostname or any(c.isspace() for c in base):
         raise ValueError("API 地址应为不含密钥或查询参数的基础地址。")
-    if p.scheme != "https" and not (p.scheme == "http" and p.hostname in ("localhost", "127.0.0.1", "::1")):
-        raise ValueError("API 请使用 HTTPS；本地模型可用 http://localhost。")
+    p.port  # Reject invalid ports before storing or sending requests.
+    if p.scheme != "https" and not (p.scheme == "http" and is_local_api(base)):
+        raise ValueError("公网 API 请使用 HTTPS，本机或内网 IP 可用 HTTP。")
     return base if base.endswith("/chat/completions") else base + "/chat/completions"
 
 
@@ -198,7 +210,7 @@ class Summarizer:
         from .news_model_config import stage_config
         config = stage_config(config, 'brief')
         client=self.client
-        if client is None and is_local(config):
+        if client is None and (is_local(config) or "model_api_id" in config):
             from .news_model import NewsModelClient
             client=NewsModelClient(self.keys,self.keys.path.parent)
         if client is None:

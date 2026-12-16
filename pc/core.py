@@ -250,7 +250,7 @@ class Repository:
                 raise ValueError(f"新闻队列容量应为 1–{MAX_NEWS} 的整数。")
             if news_limit < len(self.data["news_pins"]):
                 raise ValueError("新闻上限不能少于已置顶的新闻数，请先取消部分置顶。")
-            publishing_changed = any(key in settings and settings[key] != self.data["config"][key]
+            publishing_changed = any(key in settings and settings[key] != self.data["config"].get(key)
                                      for key in ("news_limit", "llm_enabled", "news_personalized", "news_exploration_percent", *MODEL_KEYS))
             self.data["config"].update(settings)
             self._rebuild_news()
@@ -258,12 +258,78 @@ class Repository:
                 self.data["news_revision"] += 1
             self._save()
 
-    def enqueue_note(self, text, *, receipt=None):
+    @staticmethod
+    def panel_notes(snapshot):
+        notes = {note["id"]: note for note in snapshot["notes"]}
+        for op in snapshot["outbox"]:
+            if op["op"] == "edit":
+                notes.pop(op["original_id"], None)
+            if op["op"] in ("add", "edit"):
+                notes[op["id"]] = op
+            elif op["op"] == "delete":
+                notes.pop(op["id"], None)
+        order = snapshot.get("panel_note_order", [])
+        new = [note for key, note in notes.items() if key not in order]
+        return sorted(new, key=lambda n: n.get("created", 0), reverse=True) + [
+            notes[key] for key in order if key in notes]
+
+    def reorder_notes(self, identifiers):
+        with self.lock:
+            current = [n["id"] for n in self.panel_notes(self.data)]
+            if sorted(current) != sorted(identifiers):
+                raise ValueError("便签列表已变化，请重新拖动。")
+            self.save_note_changes(self.data["outbox"], list(identifiers))
+
+    def save_note_changes(self, outbox, order):
+        previous = self.data
+        self.data = {**previous, "outbox": outbox, "panel_note_order": order}
+        try:
+            self._save()
+        except OSError:
+            self.data = previous
+            raise
+
+    def delete_note(self, identifier):
+        with self.lock:
+            order = [n["id"] for n in self.panel_notes(self.data)]
+            if identifier not in order:
+                return
+            order.remove(identifier)
+            # Cancel unsent versions and retire any version already in transit.
+            versions = [identifier]
+            for op in reversed(self.data["outbox"]):
+                if op["op"] == "edit" and op["id"] == versions[-1]:
+                    versions.append(op["original_id"])
+            outbox = [op for op in self.data["outbox"] if op["id"] not in versions]
+            deletes = [{"qid": str(uuid.uuid4()), "op": "delete", "id": key} for key in versions]
+            self.save_note_changes(deletes + outbox, order)
+
+    @staticmethod
+    def validate_note(text):
         text = unicodedata.normalize("NFC", text).replace("\r\n", "\n").strip()
         if not text:
             raise ValueError("请输入或选中一段文字。")
         if len(text.encode("utf-8")) > MAX_NOTE_BYTES:
             raise ValueError(f"这段文字超过 {MAX_NOTE_BYTES} UTF-8 字节，请分成几条发送（约 1024 个汉字）。")
+        return text
+
+    def enqueue_edit(self, identifier, text):
+        text = self.validate_note(text)
+        with self.lock:
+            rows = self.panel_notes(self.data)
+            note = next((n for n in rows if n["id"] == identifier), None)
+            if not note:
+                raise ValueError("便签已删除或更新，请重新选择。")
+            if note["text"] == text:
+                return
+            operation = {"qid": str(uuid.uuid4()), "op": "edit", "original_id": identifier,
+                         "id": str(uuid.uuid4()), "text": text, "created": note.get("created", 0),
+                         "pinned": bool(note.get("pinned"))}
+            order = [operation["id"] if n["id"] == identifier else n["id"] for n in rows]
+            self.save_note_changes(self.data["outbox"] + [operation], order)
+
+    def enqueue_note(self, text, *, receipt=None):
+        text = self.validate_note(text)
         with self.lock:
             receipts = self.data.get('wechat_receipts', [])
             if receipt is not None and receipt in receipts:
@@ -300,7 +366,11 @@ class Repository:
     def acknowledge(self, qid):
         with self.lock:
             delivered=next((op for op in self.data["outbox"] if op["qid"]==qid),None)
-            if delivered and delivered["op"]=="add":
+            last_id = (self.data.get("last_sent_note") or {}).get("id")
+            if delivered and delivered["op"] == "delete" and delivered["id"] == last_id:
+                self.data.pop("last_sent_note", None)
+            if delivered and (delivered["op"] == "add" or
+                              (delivered["op"] == "edit" and delivered["original_id"] == last_id)):
                 self.data["last_sent_note"]={key:delivered[key] for key in ("id","text","created","pinned")}
             self.data["outbox"] = [op for op in self.data["outbox"] if op["qid"] != qid]
             self._save()
