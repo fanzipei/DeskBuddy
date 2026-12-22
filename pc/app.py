@@ -1,6 +1,12 @@
 # Copyright 2026 fanzipei
 # SPDX-License-Identifier: Apache-2.0
 """A lightweight tray companion with on-demand native controls and popups."""
+# Redirect before importing any UI libraries. DeskBuddy initializes Qt first
+# and imports this module as pc.app when it creates the shared tray.
+if __name__ == "__main__":
+    from deskbuddy.__main__ import main
+    raise SystemExit(main())
+
 import logging
 from pathlib import Path
 import queue
@@ -535,9 +541,3 @@ class App:
 
     def run(self):
         self.root.mainloop()
-
-
-if __name__ == "__main__":
-    # Legacy shortcuts must join the same DeskBuddy instance.
-    from deskbuddy.__main__ import main
-    raise SystemExit(main())

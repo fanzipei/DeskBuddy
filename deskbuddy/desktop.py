@@ -197,6 +197,7 @@ class CalendarLink:
                     login.wechat_qr_content = "https://example.test/new"
                     preferences.refresh()
                     assert preferences.qr_content == login.wechat_qr_content
+                LOG.info("Smoke test: rebuilding settings six times")
                 for _ in range(6):
                     previous_view = desktop.settings_ui
                     previous_view.close()
@@ -207,6 +208,7 @@ class CalendarLink:
                 LOG.exception("Settings smoke test failed")
                 self.request("failure")
             else:
+                LOG.info("Smoke test: settings checks passed")
                 self.request("quit")
 
         try:

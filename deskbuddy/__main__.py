@@ -133,7 +133,12 @@ def run(args, directory):
                 calendar.panel.note_edit.setPlainText("悬浮面板测试便签")
                 calendar.panel.send_note()
             QTimer.singleShot(220, check_note_panel)
-            QTimer.singleShot(15000, lambda: app.exit(1))
+            # The smoke test rebuilds the full Tk settings window six times.
+            def smoke_timeout():
+                LOG.error("DeskBuddy smoke test timed out after 60 seconds")
+                app.exit(1)
+
+            QTimer.singleShot(60000, smoke_timeout)
         result = app.exec()
         if not args.smoke_test:
             LOG.info("DeskBuddy event loop exited (pid=%s, status=%s)", os.getpid(), result)
