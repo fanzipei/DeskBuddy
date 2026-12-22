@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QCalendarWidget, QDialog, QFileDialo
 from deskbuddy.backend import native
 from .core import now
 from .panel import event_days
+from .forms import ComposerState
 
 STYLE = '''
 QWidget { color: #243f37; font-family: "Microsoft YaHei UI"; font-size: 13px; }
@@ -696,21 +697,14 @@ class InputEdit(QTextEdit):
             super().keyPressEvent(event)
 
 
-class Composer(QDialog):
+class Composer(QDialog, ComposerState):
     def __init__(self, controller):
         super().__init__(None, Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Dialog)
-        self.controller = controller
+        self.init_state(controller)
         self.setWindowTitle('DeskBuddy · 记日程')
         self.setWindowIcon(app_icon())
         self.setMinimumSize(570, 470)
         self.resize(600, 530)
-        self.images = []
-        self.files = []
-        self.conversation = []
-        self.reviewing = False
-        self.draft_text = ''
-        self.draft_actions = None
-        self.busy = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 25, 28, 25)
         layout.setSpacing(14)
@@ -758,36 +752,6 @@ class Composer(QDialog):
         for path in paths:
             self.add_file(path)
 
-    def add_file(self, path):
-        from .inputs import FILE_TYPES
-        if self.busy:
-            return
-        if Path(path).suffix.lower() not in FILE_TYPES:
-            self.feedback.setText('支持图片、PDF、DOCX、XLSX、PPTX、文本、CSV、ICS 和 HTML 文件。')
-            return
-        if path in self.files:
-            return
-        if len(self.images) + len(self.files) >= 4:
-            self.feedback.setText('一次最多添加 4 个附件。')
-            return
-        self.files.append(path)
-        self.reviewing = False
-        self.draft_actions = None
-        self.refresh_images()
-
-    def add_image(self, image):
-        if self.busy or image.isNull():
-            return
-        if len(self.images) + len(self.files) >= 4:
-            self.feedback.setText('一次最多添加 4 个附件。')
-            return
-        if image.width() * image.height() > 40_000_000:
-            image = image.scaled(2200, 2200, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        self.images.append(image)
-        self.reviewing = False
-        self.draft_actions = None
-        self.refresh_images()
-
     def refresh_images(self):
         while self.attachments.count():
             item = self.attachments.takeAt(0)
@@ -812,16 +776,6 @@ class Composer(QDialog):
         if self.images or self.files:
             self.attachments.addStretch()
 
-    def remove_file(self, index):
-        if not self.busy and index < len(self.files):
-            self.files.pop(index)
-            self.refresh_images()
-
-    def remove_image(self, index):
-        if not self.busy and index < len(self.images):
-            self.images.pop(index)
-            self.refresh_images()
-
     def set_busy(self, busy):
         self.busy = busy
         self.edit.setReadOnly(busy)
@@ -830,16 +784,24 @@ class Composer(QDialog):
         self.send_button.setText('正在理解…' if busy else '理解并加入  ↵')
         self.refresh_images()
 
-    def reset(self):
-        if self.busy:
-            return
-        self.conversation.clear()
-        self.images.clear()
-        self.files.clear()
-        self.reviewing = False
-        self.draft_text = ''
-        self.draft_actions = None
-        self.edit.clear()
-        self.refresh_images()
-        self.feedback.setText('新话题准备好了。告诉我接下来要记什么。')
+    def present(self, screen):
+        if self.reviewing:
+            self.resize(max(self.width(), 660), max(self.height(), 630))
+        if not self.isVisible():
+            self.move(screen.availableGeometry().center() - self.rect().center())
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.focus_input()
+
+    def focus_input(self):
         self.edit.setFocus()
+
+    def set_feedback(self, text):
+        self.feedback.setText(text)
+
+    def set_text(self, text):
+        self.edit.setPlainText(text)
+
+    def get_text(self):
+        return self.edit.toPlainText()

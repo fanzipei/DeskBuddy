@@ -82,6 +82,17 @@ class EventEditor(QDialog):
         self.date.dateChanged.connect(self.move_end_with_start); self.time.timeChanged.connect(self.move_end_with_start)
         self.update_controls()
 
+    def present(self, screen):
+        area = screen.availableGeometry()
+        self.resize(min(self.width(), area.width() - 32), min(self.height(), area.height() - 64))
+        self.move(area.center() - self.rect().center())
+        self.show()
+        self.focus_editor()
+
+    def focus_editor(self):
+        self.raise_()
+        self.activateWindow()
+
     def start_datetime(self):
         day = self.date.date().toPython()
         clock = self.time.time().toPython()

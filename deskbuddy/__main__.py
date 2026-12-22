@@ -138,6 +138,14 @@ def run(args, directory):
             else:
                 assert calendar.panel.tabs.count() == 2
 
+            if hasattr(native, "CalendarForm"):
+                from calendar_pet.forms import NativeComposer
+                assert isinstance(calendar.composer, NativeComposer)
+            calendar.show_composer("测试日程输入")
+            assert calendar.composer.isVisible() and calendar.composer.get_text() == "测试日程输入"
+            calendar.composer.reset()
+            calendar.composer.hide()
+
             def check_note_panel():
                 calendar.show_note_panel()
                 calendar.panel.set_draft("悬浮面板测试便签")

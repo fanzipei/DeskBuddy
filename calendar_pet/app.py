@@ -19,10 +19,10 @@ from .drafts import format_draft
 from . import credentials
 from .wechat import LoginWorker, WechatWorker, WechatQueue
 from .remote import understand as understand_remote, describe, event_label
-from .editor import EventEditor
+from .forms import create_composer, create_editor
 from .native import Hotkey, SnipOverlay, image_base64
 from .panel import create_panel
-from .ui import Composer, apply_theme
+from .ui import apply_theme
 from .pet import create_pet
 
 
@@ -71,7 +71,7 @@ class Controller(QObject):
             desired = QPoint(screen.right() - 150, screen.bottom() - 155)
         self.pet.move(desired)
         self.panel = create_panel(self)
-        self.composer = Composer(self)
+        self.composer = create_composer(self)
         self.pet.clicked.connect(self.show_composer)
         self.pet.hovered.connect(lambda: self.hover_timer.start(280))
         self.pet.context.connect(self.context_menu)
@@ -217,7 +217,8 @@ class Controller(QObject):
 
     def show_composer(self, text=''):
         if self.editor_dialog and self.editor_dialog.isVisible():
-            self.editor_dialog.raise_(); self.editor_dialog.activateWindow(); return
+            self.editor_dialog.focus_editor()
+            return
         logging.info('Composer requested')
         self.panel.hide()
         self.hover_timer.stop()
@@ -225,21 +226,15 @@ class Controller(QObject):
             return
         if isinstance(text, str) and text and not self.composer.busy:
             self.composer.reset()
-            self.composer.edit.setPlainText(text)
-        if not self.composer.isVisible():
-            screen = self.app.screenAt(QCursor.pos()) or self.app.primaryScreen()
-            self.composer.move(screen.availableGeometry().center() - self.composer.rect().center())
-        self.composer.show()
-        self.composer.raise_()
-        self.composer.activateWindow()
-        self.composer.edit.setFocus()
+            self.composer.set_text(text)
+        self.composer.present(self.app.screenAt(QCursor.pos()) or self.app.primaryScreen())
 
     def apply_panel_action(self, action):
         changed, _ = self.store.apply([action])
         self.refresh(True)
         verb = '已删除' if action['kind'] == 'delete' else '已修改'
         message = verb + '：' + event_label(changed[0])
-        self.composer.feedback.setText(message + ' · 可点“撤销上次”恢复。')
+        self.composer.set_feedback(message + ' · 可点“撤销上次”恢复。')
         self.notify('日历已更新', message)
 
     def delete_event(self, occurrence):
@@ -257,21 +252,18 @@ class Controller(QObject):
 
     def show_editor(self, occurrence):
         if self.editor_dialog and self.editor_dialog.isVisible():
-            self.editor_dialog.raise_(); self.editor_dialog.activateWindow(); return
+            self.editor_dialog.focus_editor()
+            return
         original = next((event for event in self.store.all() if event.id == occurrence.id), None)
         if original is None:
             self.notify('日程已变化', '这条日程已删除，请刷新后选择。'); self.refresh(); return
         self.panel.hide(); self.hover_timer.stop()
-        dialog = EventEditor(original, self.apply_panel_action, occurrence)
-        screen = self.app.screenAt(QCursor.pos()) or self.app.primaryScreen()
-        area = screen.availableGeometry()
-        dialog.resize(min(dialog.width(), area.width() - 32), min(dialog.height(), area.height() - 64))
-        dialog.move(area.center() - dialog.rect().center())
+        dialog = create_editor(self, original, occurrence)
         self.editor_dialog = dialog
         def finished(code):
             self.editor_dialog = None; dialog.deleteLater()
         dialog.finished.connect(finished)
-        dialog.show(); dialog.raise_(); dialog.activateWindow()
+        dialog.present(self.app.screenAt(QCursor.pos()) or self.app.primaryScreen())
 
     def capture(self):
         if self.composer.busy or self.overlays:
@@ -297,7 +289,7 @@ class Controller(QObject):
             overlay.activateWindow()
         if not self.overlays:
             self.capture_cancelled()
-            self.composer.feedback.setText('无法截取屏幕，请试试粘贴图片或选择图片文件。')
+            self.composer.set_feedback('无法截取屏幕，请试试粘贴图片或选择图片文件。')
 
     def close_overlays(self):
         overlays, self.overlays = self.overlays, []
@@ -317,7 +309,7 @@ class Controller(QObject):
 
     def submit(self):
         c = self.composer
-        text = c.edit.toPlainText().strip()
+        text = c.get_text().strip()
         if c.busy or not text and not c.images and not c.files:
             return
         if c.reviewing and c.draft_actions is not None and text == c.draft_text and not c.images and not c.files:
@@ -325,10 +317,10 @@ class Controller(QObject):
                 self.commit_actions(c.draft_actions)
             except (Clarification, ValueError) as error:
                 c.draft_actions = None
-                c.feedback.setText(str(error) + ' 请在下方文字中修改后重试。')
+                c.set_feedback(str(error) + ' 请在下方文字中修改后重试。')
             return
         c.set_busy(True)
-        c.feedback.setText('正在本机理解日程… 首次加载模型可能需要稍等片刻。')
+        c.set_feedback('正在理解日程… 首次加载模型可能需要稍等片刻。')
         conversation = list(c.conversation)
         images = [image_base64(image) for image in c.images]
         files = list(c.files)
@@ -341,7 +333,7 @@ class Controller(QObject):
             self.handle_plan(response, force_draft=force_draft, reviewed=reviewed)
         def error(message):
             c.set_busy(False)
-            c.feedback.setText('暂时没有录入：' + message + '\n可在右键菜单 → 设置中检查本机模型。')
+            c.set_feedback('暂时没有录入：' + message + '\n可在设置中检查模型接口。')
             self.show_composer()
         def understand():
             user = {'role': 'user', 'content': text or '请提取附件中的全部日程，加入日历。'}
@@ -374,7 +366,7 @@ class Controller(QObject):
         if force_draft and response['status'] == 'clarify':
             self.show_draft(response)
             return
-        c.feedback.setText(response['message'])
+        c.set_feedback(response['message'])
         if response['status'] == 'clarify':
             if response.get('_user'):
                 c.conversation.append(response['_user'])
@@ -390,28 +382,27 @@ class Controller(QObject):
         ready = response.get('status', 'ready') == 'ready'
         text = format_draft(response['actions'], self.store.all()) if ready else response.get('_recognized_text', '')
         if not text:
-            text = c.edit.toPlainText() or response.get('_user', {}).get('content', '')
+            text = c.get_text() or response.get('_user', {}).get('content', '')
         c.conversation.clear()
         c.images.clear(); c.files.clear(); c.refresh_images()
         c.reviewing = True
         c.draft_text = text.strip()
         c.draft_actions = response['actions'] if ready else None
-        c.edit.setPlainText(c.draft_text)
-        c.resize(max(c.width(), 660), max(c.height(), 630))
-        c.feedback.setText(f'已整理 {len(response["actions"])} 项日程，尚未写入。请直接修改下方文字，再次点击“理解并加入”。'
+        c.set_text(c.draft_text)
+        c.set_feedback(f'已整理 {len(response["actions"])} 项日程，尚未写入。请直接修改下方文字，再次点击“理解并加入”。'
                            if ready else response['message'] + ' 请直接在下方文字中补充后再次点击“理解并加入”。')
         self.show_composer()
 
     def commit_actions(self, actions):
         changed, duplicates = self.store.apply(actions)
         c = self.composer
-        c.conversation.clear(); c.edit.clear(); c.images.clear(); c.files.clear(); c.refresh_images()
+        c.conversation.clear(); c.set_text(''); c.images.clear(); c.files.clear(); c.refresh_images()
         c.reviewing = False; c.draft_text = ''; c.draft_actions = None
         labels = [e.title + ' ' + e.dt.strftime('%Y-%m-%d') + (e.dt.strftime(' %H:%M') if e.has_time else '') for e in changed]
         message = '已处理日程：' + '；'.join(labels) if labels else '日程没有变化。'
         if duplicates:
             message += f' 已跳过 {duplicates} 项重复日程。'
-        c.feedback.setText('✓ ' + message + '  可点“撤销上次”回退。')
+        c.set_feedback('✓ ' + message + '  可点“撤销上次”回退。')
         self.refresh(True); self.notify('日历已更新', message)
 
     def undo(self):
@@ -419,7 +410,7 @@ class Controller(QObject):
             self.notify('请稍等', '正在理解日程，完成后可以撤销。')
             return
         if self.store.undo():
-            self.composer.feedback.setText('已撤销上一次日历操作。')
+            self.composer.set_feedback('已撤销上一次日历操作。')
             self.refresh(True)
             self.notify('已撤销', '日历已恢复到上一次操作之前。')
         else:
@@ -622,6 +613,9 @@ class Controller(QObject):
         for worker in (self.wechat_worker, self.wechat_login_worker):
             if worker and worker.isRunning():
                 worker.requestInterruption(); worker.wait(14000)
+        if self.editor_dialog:
+            self.editor_dialog.close()
+        self.composer.close()
         self.panel.close()
         self.pet.close()
         self.store.db.close()

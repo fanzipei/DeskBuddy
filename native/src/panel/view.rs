@@ -9,15 +9,15 @@ use windows_sys::{
 };
 
 pub struct Colors {
-    paper: u32,
-    soft: u32,
-    ink: u32,
-    muted: u32,
-    accent: u32,
-    action: u32,
-    edge: u32,
-    orange: u32,
-    danger: u32,
+    pub paper: u32,
+    pub soft: u32,
+    pub ink: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub action: u32,
+    pub edge: u32,
+    pub orange: u32,
+    pub danger: u32,
     pub field: u32,
 }
 pub fn colors(dark: bool) -> Colors {
@@ -64,7 +64,7 @@ const BRAND: usize = 5;
 
 pub struct Resources {
     pub scale: f32,
-    fonts: [HFONT; 6],
+    pub fonts: [HFONT; 6],
     pub brushes: [HBRUSH; 2],
     logo: Vec<u8>,
     logo_size: (i32, i32),
@@ -177,15 +177,26 @@ impl Drop for Resources {
     }
 }
 type Area = (i32, i32, i32, i32);
-struct Canvas<'a> {
+pub struct Canvas<'a> {
     dc: HDC,
     resources: &'a Resources,
-    col: Colors,
+    pub col: Colors,
     hover: Hit,
 }
 const LINE: u32 = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
 const WRAP: u32 = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
-impl Canvas<'_> {
+impl<'a> Canvas<'a> {
+    pub unsafe fn plain(dc: HDC, resources: &'a Resources, dark: bool) -> Self {
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(NULL_PEN));
+        SetBkMode(dc, TRANSPARENT as i32);
+        Self {
+            dc,
+            resources,
+            col: colors(dark),
+            hover: Hit::None,
+        }
+    }
     fn p(&self, n: i32) -> i32 {
         px(n, self.resources.scale)
     }
@@ -197,7 +208,7 @@ impl Canvas<'_> {
             bottom: self.p(y + h),
         }
     }
-    fn block(&self, area: Area, r: i32, color: u32) {
+    pub fn block(&self, area: Area, r: i32, color: u32) {
         let b = self.rect(area);
         unsafe {
             SetDCBrushColor(self.dc, bgr(color));
@@ -224,7 +235,7 @@ impl Canvas<'_> {
             DeleteObject(pen);
         }
     }
-    fn draw(&self, text: &str, area: Area, font: usize, rgb: u32, flags: u32) -> i32 {
+    pub fn draw(&self, text: &str, area: Area, font: usize, rgb: u32, flags: u32) -> i32 {
         let mut b = self.rect(area);
         let mut s = wide(text);
         unsafe {
@@ -233,10 +244,10 @@ impl Canvas<'_> {
             DrawTextW(self.dc, s.as_mut_ptr(), (s.len() - 1) as i32, &mut b, flags)
         }
     }
-    fn label(&self, text: &str, area: Area, font: usize, color: u32) {
+    pub fn label(&self, text: &str, area: Area, font: usize, color: u32) {
         self.draw(text, area, font, color, LINE);
     }
-    fn center(&self, text: &str, area: Area, font: usize, color: u32) {
+    pub fn center(&self, text: &str, area: Area, font: usize, color: u32) {
         self.draw(text, area, font, color, LINE | DT_CENTER);
     }
     fn button(&self, text: &str, area: Area, id: Hit, primary: bool) {

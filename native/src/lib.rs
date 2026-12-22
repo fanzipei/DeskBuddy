@@ -3,6 +3,8 @@ mod article;
 #[cfg(windows)]
 mod credentials;
 mod dates;
+#[cfg(windows)]
+mod forms;
 mod headlines;
 mod ics;
 #[cfg(windows)]
@@ -59,6 +61,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_function(wrap_pyfunction!(credentials::dpapi, module)?)?;
         module.add_class::<pet::Mascot>()?;
         module.add_class::<panel::HoverPanel>()?;
+        module.add_class::<forms::CalendarForm>()?;
         module.add_function(wrap_pyfunction!(mascot::mascot_pixels, module)?)?;
         module.add_function(wrap_pyfunction!(shell::parse_hotkey, module)?)?;
         module.add_function(wrap_pyfunction!(shell::popup_position, module)?)?;
@@ -71,6 +74,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(ics::export_ics, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::agenda_rows, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::device_snapshot, module)?)?;
-    module.add("API_VERSION", 4)?;
+    module.add("API_VERSION", 5)?;
     Ok(())
 }

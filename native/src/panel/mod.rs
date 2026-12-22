@@ -1,7 +1,7 @@
 //! Win32 owner-drawn hover panel. All windows and resources belong to the
 //! desktop thread. The controller drains commands outside of the Win32 callback.
 mod model;
-mod view;
+pub(crate) mod view;
 use crate::shell::{os_error, read, set, wide};
 use chrono::{Datelike, Duration, NaiveDate};
 use model::*;
