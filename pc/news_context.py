@@ -1,5 +1,6 @@
 """Fit news requests to the active model window and retry only oversized chunks."""
 import json
+from deskbuddy.backend import native
 import logging
 import re
 import threading
@@ -17,6 +18,8 @@ def encode(value):
 
 def tokens(text):
     # Conservative estimate for mixed Chinese, Latin text and JSON punctuation.
+    if native:
+        return native.estimate_tokens(text)
     ascii_count = len(text.encode("ascii", "ignore"))
     return (ascii_count + 2) // 3 + (len(text) - ascii_count) * 4 // 3
 
@@ -179,10 +182,13 @@ class NewsContext:
             else:
                 if len(body) < 256:
                     raise ValueError("模型窗口不足以容纳简讯提示和最短正文。")
-                middle = len(body) // 2
-                boundary = max(body.rfind(mark, middle // 2, middle + 1) for mark in ("。", "\n", ". "))
-                split = boundary + 1 if boundary >= 0 else middle
-                parts = [body[:split], body[split:]]
+                if native:
+                    parts = native.split_article(body)
+                else:
+                    middle = len(body) // 2
+                    boundary = max(body.rfind(mark, middle // 2, middle + 1) for mark in ("。", "\n", ". "))
+                    split = boundary + 1 if boundary >= 0 else middle
+                    parts = [body[:split], body[split:]]
             sections = [summarize({**payload, "body": part, "related_reports": []}, depth + 1)
                         for part in parts]
             combined = "\n".join(sections)

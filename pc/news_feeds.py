@@ -39,6 +39,10 @@ FEEDS = (
 
 
 def atomic_json(path, value):
+    from deskbuddy.backend import native
+    if native:
+        native.save_snapshot(Path(path), json.dumps(value, ensure_ascii=False, indent=2).encode("utf8"))
+        return
     import os
     path = Path(path)
     temporary = path.with_suffix(".tmp")

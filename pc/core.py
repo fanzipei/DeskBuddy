@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, urlencode, parse_qsl
 from urllib.request import Request, ProxyHandler, build_opener
 from urllib.error import HTTPError
 import uuid
-from deskbuddy.models import MYLLM_MODEL, MYLLM_URL
+from deskbuddy.backend import native
 from .news_network import connection_routes,proxy_handler,validate_proxy
 from .news_model_config import DEFAULTS as NEWS_MODEL_DEFAULTS, MODEL_KEYS, validate_routes as validate_news_model
 
@@ -41,8 +41,8 @@ DEFAULT_CONFIG = {
     "news_proxy_url": "",
     "note_limit": MAX_NOTES,
     "llm_enabled": False,
-    "llm_base_url": MYLLM_URL,
-    "llm_model": MYLLM_MODEL,
+    "llm_base_url": "",
+    "llm_model": "",
     "screen_theme": "light",
     "screen_show_hints": True,
     "screen_font_size": 16,
@@ -53,6 +53,8 @@ DEFAULT_CONFIG = {
 
 
 def clip_utf8(text, max_bytes):
+    if native:
+        return native.clip_utf8(str(text), max_bytes)
     return str(text).encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
 
 
@@ -135,6 +137,12 @@ def normalize_gdelt(item):
 
 def merge_news(feeds, limit=20):
     """Interleave newest stories from each feed so neither crowds out the other."""
+    if native:
+        names = ("hn", "gdelt")
+        rows = [list(feeds.get(name, [])) for name in names]
+        ranked = [[(item.get("time", 0), article_key(item["url"])) for item in feed] for feed in rows]
+        return [{**rows[source][i], "source": names[source]}
+                for source, i in native.merge_feeds(*ranked, max(0, limit))]
     queues = {source: iter(sorted(feeds.get(source, []), key=lambda x: x.get("time", 0), reverse=True))
               for source in ("hn", "gdelt")}
     result, seen = [], set()
@@ -151,6 +159,10 @@ def merge_news(feeds, limit=20):
             if len(result) >= limit:
                 break
     return result
+
+
+def _note_operations(outbox):
+    return [(op["op"], op["id"], op.get("original_id")) for op in outbox]
 
 
 class Repository:
@@ -171,8 +183,6 @@ class Repository:
                 raise ValueError("本地数据文件格式有误，请保留 data/state.json 并检查备份。")
             self.data.update(saved)
             self.data["config"] = {**DEFAULT_CONFIG, **saved.get("config", {})}
-            if not self.data["config"]["llm_base_url"] and not self.data["config"]["llm_model"]:
-                self.data["config"].update(llm_base_url=MYLLM_URL, llm_model=MYLLM_MODEL)
         # Retired reminder files are left untouched; no reminder runtime reads them.
         self.data["config"].pop("reminder_hotkey",None)
         # Migrate the existing HN cache without changing confirmed notes or the outbox.
@@ -216,6 +226,10 @@ class Repository:
         self.data["news_queue_version"] = 1
 
     def _save(self):
+        if native:
+            payload = json.dumps(self.data, ensure_ascii=False, indent=2).encode("utf-8")
+            native.save_snapshot(self.path, payload)
+            return
         temporary = self.path.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8", newline="\n") as file:
             json.dump(self.data, file, ensure_ascii=False, indent=2)
@@ -260,6 +274,12 @@ class Repository:
 
     @staticmethod
     def panel_notes(snapshot):
+        if native:
+            rows = snapshot["notes"] + snapshot["outbox"]
+            indices = native.panel_order(
+                [row["id"] for row in snapshot["notes"]], _note_operations(snapshot["outbox"]),
+                [row.get("created", 0) for row in rows], snapshot.get("panel_note_order", []))
+            return [rows[i] for i in indices]
         notes = {note["id"]: note for note in snapshot["notes"]}
         for op in snapshot["outbox"]:
             if op["op"] == "edit":
@@ -281,8 +301,11 @@ class Repository:
             self.save_note_changes(self.data["outbox"], list(identifiers))
 
     def save_note_changes(self, outbox, order):
+        self._commit_notes({**self.data, "outbox": outbox, "panel_note_order": order})
+
+    def _commit_notes(self, updated):
         previous = self.data
-        self.data = {**previous, "outbox": outbox, "panel_note_order": order}
+        self.data = updated
         try:
             self._save()
         except OSError:
@@ -296,10 +319,13 @@ class Repository:
                 return
             order.remove(identifier)
             # Cancel unsent versions and retire any version already in transit.
-            versions = [identifier]
-            for op in reversed(self.data["outbox"]):
-                if op["op"] == "edit" and op["id"] == versions[-1]:
-                    versions.append(op["original_id"])
+            if native:
+                versions = native.retired_ids(identifier, _note_operations(self.data["outbox"]))
+            else:
+                versions = [identifier]
+                for op in reversed(self.data["outbox"]):
+                    if op["op"] == "edit" and op["id"] == versions[-1]:
+                        versions.append(op["original_id"])
             outbox = [op for op in self.data["outbox"] if op["id"] not in versions]
             deletes = [{"qid": str(uuid.uuid4()), "op": "delete", "id": key} for key in versions]
             self.save_note_changes(deletes + outbox, order)
@@ -341,23 +367,19 @@ class Repository:
             if len(notes) >= limit and all(n.get("pinned") for n in notes):
                 raise ValueError(f"{limit} 条便签均已置顶，请先删除一条或取消置顶。")
             note = {"id": str(uuid.uuid4()), "text": text, "created": int(time.time()), "pinned": False}
-            previous_outbox = self.data['outbox'][:]
-            self.data["outbox"].append({"qid": str(uuid.uuid4()), "op": "add", **note})
-            if receipt is not None:self.data['wechat_receipts'] = (receipts + [receipt])[-4096:]
-            try:self._save()
-            except OSError:
-                self.data['outbox'] = previous_outbox
-                if receipt is not None:self.data['wechat_receipts'] = receipts
-                raise
+            operation = {"qid": str(uuid.uuid4()), "op": "add", **note}
+            updated = {**self.data, "outbox": self.data["outbox"] + [operation]}
+            if receipt is not None:
+                updated["wechat_receipts"] = (receipts + [receipt])[-4096:]
+            self._commit_notes(updated)
             return note
 
     def enqueue_mutation(self, operation, note_id, **fields):
         if operation not in ("delete", "pin"):
             raise ValueError("Invalid note operation")
         with self.lock:
-            self.data["outbox"].append({"qid": str(uuid.uuid4()), "op": operation,
-                                        "id": note_id, **fields})
-            self._save()
+            op = {"qid": str(uuid.uuid4()), "op": operation, "id": note_id, **fields}
+            self._commit_notes({**self.data, "outbox": self.data["outbox"] + [op]})
 
     def next_operation(self):
         with self.lock:
@@ -365,15 +387,28 @@ class Repository:
 
     def acknowledge(self, qid):
         with self.lock:
-            delivered=next((op for op in self.data["outbox"] if op["qid"]==qid),None)
+            ops = self.data["outbox"]
             last_id = (self.data.get("last_sent_note") or {}).get("id")
-            if delivered and delivered["op"] == "delete" and delivered["id"] == last_id:
-                self.data.pop("last_sent_note", None)
-            if delivered and (delivered["op"] == "add" or
-                              (delivered["op"] == "edit" and delivered["original_id"] == last_id)):
-                self.data["last_sent_note"]={key:delivered[key] for key in ("id","text","created","pinned")}
-            self.data["outbox"] = [op for op in self.data["outbox"] if op["qid"] != qid]
-            self._save()
+            if native:
+                keep, clear, index = native.acknowledge(
+                    [(op["qid"], op["op"], op["id"], op.get("original_id")) for op in ops],
+                    qid, last_id)
+            else:
+                keep = [i for i, op in enumerate(ops) if op["qid"] != qid]
+                index = next((i for i, op in enumerate(ops) if op["qid"] == qid), None)
+                delivered = ops[index] if index is not None else {}
+                clear = delivered.get("op") == "delete" and delivered["id"] == last_id
+                if not (delivered.get("op") == "add" or
+                        (delivered.get("op") == "edit" and delivered["original_id"] == last_id)):
+                    index = None
+            if len(keep) == len(ops):
+                return
+            updated = {**self.data, "outbox": [ops[i] for i in keep]}
+            if clear:
+                updated.pop("last_sent_note", None)
+            if index is not None:
+                updated["last_sent_note"] = {key: ops[index][key] for key in ("id", "text", "created", "pinned")}
+            self._commit_notes(updated)
 
     def last_sent_note(self):
         with self.lock:
@@ -399,11 +434,19 @@ class Repository:
 
     def _merge_news_read(self, identifiers):
         previous = self.data["news_read_ids"]
+        incoming = [i for i in identifiers if type(i) is int and i > 0]
+        current = {item["id"] for item in self.data["news"]}
+        if native and all(0 <= i < 2**64 for group in (previous, incoming, current) for i in group):
+            merged = native.merge_read(previous, incoming, current)
+            if merged is None:
+                return False
+            self.data["news_read_ids"] = merged
+            self.data["news_revision"] += 1
+            return True
         known = set(previous)
-        added = [i for i in dict.fromkeys(i for i in identifiers if type(i) is int and i > 0) if i not in known]
+        added = [i for i in dict.fromkeys(incoming) if i not in known]
         if not added:
             return False
-        current = {item["id"] for item in self.data["news"]}
         # Keep active read markers even after a long offline session.
         merged = previous + added
         self.data["news_read_ids"] = [i for i in merged[:-4096] if i in current] + merged[-4096:]
@@ -508,12 +551,16 @@ class Repository:
         else:
             items = pinned + merge_news(feeds, sum(map(len, feeds.values())))
         read = set(self.data["news_read_ids"])
-        unpinned = items[len(pinned):]
-        # Retain unread first, then the newest read; keep insertion/display order.
-        priority = [item for item in unpinned if item["id"] not in read] + [item for item in unpinned if item["id"] in read]
-        retained = {item["id"] for item in priority[:max(0, limit-len(pinned))]}
-        items = [{**item, "pinned": str(item["id"]) in pins} for item in
-                 (pinned + [item for item in unpinned if item["id"] in retained])[:limit]]
+        if native:
+            positions = native.retained_news([item["id"] for item in items], len(pinned), read, limit)
+            items = [{**items[i], "pinned": i < len(pinned)} for i in positions]
+        else:
+            unpinned = items[len(pinned):]
+            # Retain unread first, then the newest read; keep insertion/display order.
+            priority = [item for item in unpinned if item["id"] not in read] + [item for item in unpinned if item["id"] in read]
+            retained = {item["id"] for item in priority[:max(0, limit-len(pinned))]}
+            items = [{**item, "pinned": str(item["id"]) in pins} for item in
+                     (pinned + [item for item in unpinned if item["id"] in retained])[:limit]]
         if self.data["config"].get("news_personalized"):
             # Retain insertion order independently of the pinned display order.
             selected = {item["id"] for item in items}

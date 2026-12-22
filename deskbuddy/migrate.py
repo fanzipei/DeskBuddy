@@ -6,22 +6,6 @@ import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from .models import MYLLM_MODEL, MYLLM_URL, is_myllm
-
-
-def activate_model_defaults(repository):
-    config = repository.snapshot()["config"]
-    if "deskbuddy_previous_model" in config:
-        return
-    previous = {key: config[key] for key in ("llm_base_url", "llm_model")}
-    if not (MYLLM_URL and MYLLM_MODEL):
-        repository.configure(deskbuddy_previous_model=previous)
-        return
-    verified_model_unchanged = is_myllm(config["llm_base_url"]) and config["llm_model"] == MYLLM_MODEL
-    repository.configure(llm_base_url=MYLLM_URL, llm_model=MYLLM_MODEL,
-                         screenshot_enabled=config["screenshot_enabled"] and verified_model_unchanged,
-                         deskbuddy_previous_model=previous)
-
 
 def import_calendar(source, target, touch_data):
     from calendar_pet.credentials import crypt
@@ -39,7 +23,7 @@ def import_calendar(source, target, touch_data):
                 shutil.copyfile(source / name, stage / name)
         settings_path = stage / "settings.json"
         settings = json.loads(settings_path.read_text("utf-8")) if settings_path.is_file() else {}
-        settings.update(provider="myllm", myllm_model=MYLLM_MODEL)
+        settings.update(provider="myllm")
         database = source / "calendar.sqlite3"
         if database.is_file():
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as old:

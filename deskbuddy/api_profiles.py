@@ -3,7 +3,10 @@ import re
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .models import is_myllm, myllm_key
+# Old environment-backed profiles have no saved secret. Block requests until
+# the user explicitly supplies a key instead of borrowing another profile's.
+NEEDS_KEY = "needs-key"
+RETIRED_REF = "myllm-env"
 
 DEFAULT_API = "default"
 PURPOSES = {
@@ -37,12 +40,14 @@ def api_key_store(directory, reference):
 
 
 def profile_api_key(config, directory, legacy_keys):
-    base = config["llm_base_url"]
     ref = config.get("llm_key_ref")
+    if ref in (NEEDS_KEY, RETIRED_REF):
+        raise ValueError("请在「设置 → 模型」为此接口输入并保存 API 密钥。")
     if ref:
-        return api_key_store(directory, ref).load()
-    if is_myllm(base):
-        return myllm_key()
+        value = api_key_store(directory, ref).load()
+        if not value and ref not in ("legacy-shared", "legacy-news"):
+            raise ValueError("本机找不到该接口的密钥，请重新填写。")
+        return value
     if ref is None:
         return legacy_keys.load()
     return ""
@@ -64,7 +69,7 @@ def validate_profiles(config):
             api_endpoint(base)
         elif model:
             raise ValueError(f"请给「{name}」填写 API 地址。")
-        if ref and ref not in ("legacy-shared", "legacy-news") and not re.fullmatch(r"[0-9a-f]{32}", ref):
+        if ref and ref not in (NEEDS_KEY, "legacy-shared", "legacy-news") and not re.fullmatch(r"[0-9a-f]{32}", ref):
             raise ValueError("模型接口的密钥配置无效。")
     for purpose, identifier in config.get("model_routes", {}).items():
         if purpose not in PURPOSES or (identifier and identifier not in profiles):
@@ -87,9 +92,16 @@ def migrate_api_profiles(repository, calendar_settings=None):
 
     config = repository.snapshot()["config"]
     if "model_apis" in config:
+        changed = False
+        for profile in config["model_apis"].values():
+            if profile["key_ref"] == RETIRED_REF:
+                profile["key_ref"] = NEEDS_KEY
+                changed = True
+        if changed:
+            repository.configure(model_apis=config["model_apis"])
         return
     base, model = config["llm_base_url"], config["llm_model"]
-    legacy_ref = "legacy-shared" if base and not is_myllm(base) else ""
+    legacy_ref = "legacy-shared" if base and api_key_store(repository.directory, "legacy-shared").exists() else ""
     profiles = {DEFAULT_API: api_profile("默认接口", base, model if base else "", legacy_ref)}
     routes = {}
     for stage in STAGES:

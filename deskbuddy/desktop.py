@@ -180,6 +180,23 @@ class CalendarLink:
                 desktop.show_wechat_login()
                 assert desktop.settings_ui.selected == "wechat"
                 assert desktop.settings_window is window
+                preferences = desktop.settings_ui.calendar_preferences
+                from unittest.mock import patch
+                from types import SimpleNamespace
+                login = SimpleNamespace(settings=self.settings, ble_status="", wechat_status="扫码测试",
+                                        logging_in=True, wechat_connected=False, wechat_verify_needed=False,
+                                        wechat_qr_content="https://example.test/qr")
+                with patch.object(preferences, "calendar", login):
+                    preferences.refresh()
+                    desktop.root.update_idletasks()
+                    assert preferences.qr.winfo_ismapped() and preferences.qr.image.width() > 100
+                    assert preferences.qr.winfo_y() < preferences.wechat_actions.winfo_y()
+                    login.wechat_qr_content = ""
+                    preferences.refresh()
+                    assert not preferences.qr.winfo_ismapped() and preferences.qr.image is None
+                    login.wechat_qr_content = "https://example.test/new"
+                    preferences.refresh()
+                    assert preferences.qr_content == login.wechat_qr_content
                 for _ in range(6):
                     previous_view = desktop.settings_ui
                     previous_view.close()
@@ -206,6 +223,7 @@ class CalendarLink:
             assert desktop.verify_button.winfo_ismapped()
             desktop.settings["calendar_user_name"].set("测试")
             desktop.settings["note_limit"].set("15")
+            desktop.settings["model_key"].set("synthetic-smoke-key")
             desktop.settings["model_base"].set("https://example.test/v1")
             desktop.show_settings("api")
             assert desktop.settings_ui.models.request is not None

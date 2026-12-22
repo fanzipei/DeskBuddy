@@ -12,7 +12,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 from PIL import Image, ImageDraw, ImageFont
-from deskbuddy.models import is_myllm
+from deskbuddy.models import API_AGENT
 from deskbuddy.api_profiles import profile_api_key
 from .summarizer import api_endpoint, is_local_api, NoApiRedirect, ApiResponseError, api_response_error
 
@@ -62,7 +62,7 @@ class AiClient:
         base = config["llm_base_url"]
         url = api_endpoint(base).removesuffix("/chat/completions") + "/models"
         key = self.key(config)
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", "User-Agent": API_AGENT}
         if key:
             headers["Authorization"] = "Bearer " + key
         request = Request(url, headers=headers, method="GET")
@@ -73,7 +73,9 @@ class AiClient:
         except HTTPError as exc:
             status = exc.code
             exc.close()
-            if status in (401, 403):
+            if status == 403:
+                raise ValueError("读取模型列表失败（HTTP 403），请检查网关访问策略、接口权限和密钥。") from None
+            if status == 401:
                 raise ValueError(f"读取模型列表失败（HTTP {status}），请检查 API 密钥。") from None
             raise ValueError(f"读取模型列表失败（HTTP {status}），请检查 API 基础地址。") from None
         except (URLError, TimeoutError):
@@ -124,15 +126,13 @@ class AiClient:
     def _complete(self, config, system, content):
         base = config["llm_base_url"]
         key = self.key(config)
-        if not config.get("llm_model") or (is_myllm(base) and not key):
+        if not config.get("llm_model"):
             raise ValueError("请先设置大模型接口、模型及服务所需的密钥。")
         payload={"model":config["llm_model"],"messages":[{"role":"system","content":system},
                  {"role":"user","content":content}],"stream":False}
         if "news_output_tokens" in config:
             payload["max_tokens"] = config["news_output_tokens"]
-        if is_myllm(base):
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "User-Agent": API_AGENT}
         if key:
             headers["Authorization"] = "Bearer " + key
         request=Request(api_endpoint(base),data=json.dumps(payload,ensure_ascii=False).encode(),headers=headers)
@@ -149,7 +149,12 @@ class AiClient:
                 raise ValueError("模型未返回文字。")
             return text.strip()
         except HTTPError as exc:
-            raise api_response_error(exc, key) from None
+            error = api_response_error(exc, key)
+            if isinstance(content, list) and "image input is not supported" in str(error).lower():
+                raise ValueError(
+                    f"当前模型 {config['llm_model']} 不支持图片。请为「截图识别」选择支持图片的模型，再验证图片。"
+                ) from None
+            raise error from None
         except (KeyError,IndexError,TypeError,json.JSONDecodeError):
             raise ValueError("API 返回格式不兼容。") from None
 
@@ -165,13 +170,17 @@ class AiClient:
         return [{"type":"text","text":prompt},{"type":"image_url","image_url":
                 {"url":"data:image/png;base64,"+base64.b64encode(raw).decode(),"detail":"high"}}]
 
+    def verify_text(self, config):
+        text = self.complete(config, "按要求回答。", "只输出 READY")
+        if "READY" not in text.upper():
+            raise ValueError("文字接口测试未返回预期结果。")
+        return {"text": True}
+
     def verify(self, config):
         signature=self.signature(config)
         result={"signature":signature,"text":False,"vision":False,"checked_at":time.time()}
         try:
-            text=self.complete(config,"按要求回答。","只输出 READY")
-            if "READY" not in text.upper():
-                raise ValueError("文字接口测试未返回预期结果。")
+            self.verify_text(config)
             result["text"]=True
             code=str(secrets.randbelow(900000)+100000)
             image=Image.new("RGB",(240,70),"white")

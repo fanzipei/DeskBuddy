@@ -6,6 +6,7 @@ import struct
 import zlib
 
 from .core import TZ
+from deskbuddy.backend import native
 
 MAX_SNAPSHOT = 128 * 1024
 HEX_ID = re.compile(r'^[0-9a-f]{32}$')
@@ -29,6 +30,9 @@ def snapshot(events, rotation=0, theme='light'):
 
 
 def snapshot_packets(raw, transfer_id, chunk=171):
+    if native:
+        yield from native.snapshot_packets(raw, transfer_id, chunk)
+        return
     if not raw or len(raw) > MAX_SNAPSHOT:
         raise ValueError('Invalid reminder snapshot size')
     yield struct.pack('<BIII', 5, transfer_id, len(raw), zlib.crc32(raw))

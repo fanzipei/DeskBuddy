@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 import json
 import queue
@@ -9,8 +10,7 @@ from types import SimpleNamespace
 
 from calendar_pet.credentials import crypt
 from calendar_pet.wechat import WechatQueue
-from deskbuddy.migrate import activate_model_defaults, import_calendar
-from deskbuddy.models import MYLLM_MODEL, MYLLM_URL
+from deskbuddy.migrate import import_calendar
 from pc.core import Repository
 from pc.secrets import ApiKeyStore
 from pc.wechat import WechatNotes
@@ -89,10 +89,9 @@ def test_panel_edit_retries_after_disconnect_and_preserves_pin(tmp_path):
 
 
 def test_existing_calendar_and_touch_settings_migrate_once(tmp_path, monkeypatch):
-    from deskbuddy import migrate
-    default_url, default_model = "https://model.example.test/v1", "vision-model"
-    monkeypatch.setattr(migrate, "MYLLM_URL", default_url)
-    monkeypatch.setattr(migrate, "MYLLM_MODEL", default_model)
+    from deskbuddy.api_profiles import migrate_api_profiles
+    monkeypatch.setenv("MYLLM_BASE_URL", "https://ignored.example.test/v1")
+    monkeypatch.setenv("MYLLM_MODEL", "ignored-model")
     source, touch, target = [tmp_path / name for name in ("calendar", "touch", "new")]
     source.mkdir()
     touch.mkdir()
@@ -119,14 +118,14 @@ def test_existing_calendar_and_touch_settings_migrate_once(tmp_path, monkeypatch
     repo = Repository(touch)
     repo.configure(llm_base_url="https://example.com/v1", llm_model="old", screenshot_enabled=True)
     repo.enqueue_note("existing note")
-    activate_model_defaults(repo)
+    migrate_api_profiles(repo)
     config = repo.snapshot()["config"]
-    assert (config["llm_base_url"], config["llm_model"]) == (default_url, default_model)
-    assert not config["screenshot_enabled"]
-    assert config["deskbuddy_previous_model"]["llm_model"] == "old"
+    assert (config["llm_base_url"], config["llm_model"]) == ("https://example.com/v1", "old")
+    assert config["screenshot_enabled"]
+    assert config["model_apis"]["default"]["key_ref"] == ""
     assert repo.next_operation()["text"] == "existing note"
     repo.configure(llm_model="user-choice")
-    activate_model_defaults(Repository(touch))
+    migrate_api_profiles(Repository(touch))
     assert Repository(touch).snapshot()["config"]["llm_model"] == "user-choice"
 
 
@@ -161,18 +160,16 @@ def test_existing_touch_login_powers_the_single_calendar_poller_and_relay(tmp_pa
 def test_calendar_uses_shared_endpoint_and_its_own_credential_scope(tmp_path, monkeypatch):
     from calendar_pet import llm
     from calendar_pet.core import Settings
-    from deskbuddy import models
 
     monkeypatch.setattr(llm, "DATA", tmp_path / "calendar")
     hosted_base = "https://model.example.test/v1"
-    monkeypatch.setattr(models, "MYLLM_URL", hosted_base)
     monkeypatch.setenv("MYLLM_API_KEY", "test-myllm-key")
     ApiKeyStore(tmp_path).save("test-shared-key")
-    hosted = llm.Ollama(Settings(provider="myllm", shared_api_url=hosted_base, myllm_model="vision-model"))
+    hosted = llm.Ollama(Settings(provider="myllm", shared_api_url=hosted_base, myllm_model="vision-model", shared_api_key_ref=""))
     custom = llm.Ollama(Settings(provider="myllm", myllm_model="chosen-model",
                                  shared_api_url="https://example.test/v1/chat/completions"))
     assert hosted.openai_base() == hosted_base
-    assert hosted.headers() == {"Authorization": "Bearer test-myllm-key"}
+    assert hosted.headers() == {}
     assert custom.openai_base() == "https://example.test/v1"
     assert custom.headers() == {"Authorization": "Bearer test-shared-key"}
 
@@ -192,6 +189,7 @@ def test_shared_model_picker_reads_openai_model_ids(tmp_path, monkeypatch):
     request = opener.open.call_args.args[0]
     assert request.full_url == "https://example.test/v1/models"
     assert request.get_method() == "GET"
+    assert request.get_header("User-agent").startswith("DeskBuddy/")
     assert request.get_header("Authorization") == "Bearer test-api-key"
 
 
@@ -242,3 +240,23 @@ def test_named_model_migration_preserves_purpose_routes_and_separates_keys(tmp_p
     assert "test-brief-key" not in (tmp_path / "state.json").read_text(encoding="utf-8")
     migrate_api_profiles(repo)
     assert repo.snapshot()["config"] == config
+
+
+def test_note_ack_failure_and_replay(tmp_path):
+    from pc.core import Repository
+    from unittest.mock import patch
+    repo = Repository(tmp_path)
+    note = repo.enqueue_note("first")
+    repo.enqueue_edit(note["id"], "second")
+    for expected in ("first", "second"):
+        before = repo.snapshot()
+        qid = repo.next_operation()["qid"]
+        with patch.object(repo, "_save", side_effect=OSError("disk full")), pytest.raises(OSError):
+            repo.acknowledge(qid)
+        assert repo.snapshot() == before == Repository(tmp_path).snapshot()
+        repo.acknowledge(qid)
+        repo.acknowledge(qid)
+        assert repo.last_sent_note()["text"] == expected
+    repo.enqueue_mutation("delete", repo.last_sent_note()["id"])
+    repo.acknowledge(repo.next_operation()["qid"])
+    assert Repository(tmp_path).last_sent_note() is None

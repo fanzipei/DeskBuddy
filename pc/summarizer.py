@@ -11,7 +11,8 @@ import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit, urlencode
 from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
 from urllib.error import HTTPError
-from deskbuddy.models import api_key_for, is_myllm
+from deskbuddy.backend import native
+from deskbuddy.models import API_AGENT
 from .news_network import connection_routes,proxy_handler
 from .news_model_config import is_local, model_signature
 
@@ -66,6 +67,7 @@ def api_endpoint(base):
     p.port  # Reject invalid ports before storing or sending requests.
     if p.scheme != "https" and not (p.scheme == "http" and is_local_api(base)):
         raise ValueError("公网 API 请使用 HTTPS，本机或内网 IP 可用 HTTP。")
+    base = base.removesuffix("/models").rstrip("/")
     return base if base.endswith("/chat/completions") else base + "/chat/completions"
 
 
@@ -115,6 +117,8 @@ class ArticleParser(HTMLParser):
             self.parts.append(data)
 
     def text(self):
+        if native:
+            return native.article_body("".join(self.parts))
         return "\n".join(line.strip() for line in "".join(self.parts).splitlines() if len(line.strip()) > 25)[:12000]
 
 
@@ -216,7 +220,7 @@ class Summarizer:
         if client is None:
             endpoint = api_endpoint(config["llm_base_url"])
             model = config["llm_model"].strip()
-            key = api_key_for(config["llm_base_url"], self.keys)
+            key = self.keys.load()
             if not model or not key:
                 raise ValueError("请在托盘设置中填写 API 地址、模型和密钥。")
         try:
@@ -251,12 +255,10 @@ class Summarizer:
                 continue
             payload = {"model": model, "messages": [{"role": "system", "content": system},
                        {"role": "user", "content": source}], "stream": False}
-            if is_myllm(config["llm_base_url"]):
-                payload["chat_template_kwargs"] = {"enable_thinking": False}
             if attempt:
                 payload["messages"].append({"role": "user", "content": "请严格输出60到120个汉字，只写新闻事实，不说明资料获取情况，不得截断句子。"})
             request = Request(endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                              headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+                              headers={"User-Agent": API_AGENT, "Content-Type": "application/json", "Authorization": "Bearer " + key})
             try:
                 with build_opener(NoApiRedirect()).open(request, timeout=45) as response:
                     raw = response.read(256*1024+1)

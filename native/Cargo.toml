@@ -1,0 +1,15 @@
+[package]
+name = "deskbuddy-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+crc32fast = "1.4"
+pyo3 = { version = "0.27", features = ["abi3-py312", "extension-module"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }

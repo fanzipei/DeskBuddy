@@ -1,5 +1,6 @@
 """Calendar and WeChat pages for the shared DeskBuddy settings window."""
 import tkinter as tk
+import logging
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import ImageTk
@@ -68,7 +69,8 @@ class CalendarPreferences:
         section = self.view.section("wechat", "ClawBot", "发“帮我记下…”存便签、“查看日程”查日历，或“未读新闻发给我”取新闻。")
         self.wechat_status = ui.label(section, color=ui.MUTED, wraplength=self.view.px(555))
         self.wechat_status.pack(anchor="w")
-        actions = tk.Frame(section, bg=ui.BG)
+        self.qr = ui.label(section)
+        actions = self.wechat_actions = tk.Frame(section, bg=ui.BG)
         actions.pack(anchor="w", pady=self.view.px(12))
         self.login = ui.button(actions, "微信扫码连接", self.start_login)
         self.login.pack(side="left")
@@ -76,7 +78,6 @@ class CalendarPreferences:
         self.pause.pack(side="left", padx=self.view.px(8))
         ui.button(actions, "解除绑定", self.disconnect).pack(side="left")
         ui.button(section, "查看未导入便签", self.view.app.show_wechat_rejected).pack(anchor="w")
-        self.qr = ui.label(section)
         self.verification = tk.Frame(section, bg=ui.BG)
         self.code = ttk.Entry(self.verification, style="DC.TEntry", width=18)
         self.code.pack(side="left", padx=(0, self.view.px(8)))
@@ -84,6 +85,8 @@ class CalendarPreferences:
         self.qr_content = ""
 
     def start_login(self):
+        self.login.configure(state="disabled")
+        self.wechat_status.configure(text="正在获取微信登录二维码…")
         self.calendar.request("login")
 
     def submit_code(self):
@@ -105,17 +108,28 @@ class CalendarPreferences:
         self.login.configure(state="disabled" if calendar.logging_in else "normal")
         self.pause.configure(text="暂停接收" if calendar.settings.wechat_enabled else "恢复接收",
                              state="normal" if calendar.wechat_connected else "disabled")
-        if self.qr_content != calendar.wechat_qr_content:
-            self.qr_content = calendar.wechat_qr_content
-            if self.qr_content:
-                image = qrcode.make(self.qr_content).convert("RGB")
-                self.qr.image = ImageTk.PhotoImage(image.resize((225, 225), Image.Resampling.NEAREST))
-                self.qr.configure(image=self.qr.image)
-                self.qr.pack(anchor="w", pady=self.view.px(12))
-            else:
-                self.qr.pack_forget()
-                self.qr.configure(image="")
-                self.qr.image = None
+        content = calendar.wechat_qr_content
+        if self.qr_content != content:
+            self.qr.pack_forget()
+            self.qr.configure(image="")
+            self.qr.image = None
+            self.qr_content = ""
+            if content:
+                try:
+                    code = qrcode.QRCode(border=4)
+                    code.add_data(content)
+                    code.make(fit=True)
+                    # Render whole pixels per module, including the white margin.
+                    code.box_size = max(3, self.view.px(200) // (code.modules_count + 2 * code.border))
+                    image = code.make_image().convert("RGB")
+                    self.qr.image = ImageTk.PhotoImage(image, master=self.qr)
+                    self.qr.configure(image=self.qr.image)
+                    self.qr.pack(before=self.wechat_actions, anchor="w", pady=(self.view.px(10), 0))
+                    self.qr_content = content
+                    self.view.pages["wechat"].canvas.yview_moveto(0)
+                    logging.info("WeChat QR rendered in settings")
+                except (ValueError, qrcode.exceptions.DataOverflowError, tk.TclError, RuntimeError):
+                    self.wechat_status.configure(text="二维码显示失败，正在重新加载…")
         if calendar.wechat_verify_needed:
             self.verification.pack(anchor="w")
         else:

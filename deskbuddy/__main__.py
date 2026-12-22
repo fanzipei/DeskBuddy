@@ -81,7 +81,7 @@ def run(args, directory):
     app.setWindowIcon(QIcon(str(ROOT / "assets/deskbuddy.ico")))
     QLocale.setDefault(QLocale(QLocale.Language.Chinese, QLocale.Country.China))
     key = "DeskBuddy-" + hashlib.sha1(str(directory).encode()).hexdigest()[:12]
-    action = ("quit" if args.quit else "wechat_login" if args.wechat else "settings" if args.settings
+    action = ("quit" if args.quit else "wechat_scan" if args.wechat_login else "wechat_login" if args.wechat else "settings" if args.settings
               else "compose" if args.input else "calendar_input" if args.show else "none")
     socket = connected_socket(key)
     if socket is not None:
@@ -97,7 +97,9 @@ def run(args, directory):
             return 1
         if not args.smoke_test:
             enable_crash_log()
-            LOG.info("DeskBuddy started (pid=%s, Python %s)", os.getpid(), sys.version.split()[0])
+            from .backend import native
+            LOG.info("DeskBuddy started (pid=%s, Python %s, engine=%s)", os.getpid(),
+                     sys.version.split()[0], "Rust" if native else "Python")
         import_calendar(directory / "empty-legacy" if args.smoke_test else LEGACY_CALENDAR / "data",
                         calendar_data, directory)
         QLocalServer.removeServer(key)
@@ -143,7 +145,7 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     for option in ("settings", "wechat", "input", "show", "quit", "smoke-test"):
         actions.add_argument("--" + option, action="store_true")
-    actions.add_argument("--wechat-login", dest="wechat", action="store_true", help=argparse.SUPPRESS)
+    actions.add_argument("--wechat-login", action="store_true", help="打开微信设置并获取登录二维码")
     args = parser.parse_args()
     log_dir = ROOT / "logs"
     log_dir.mkdir(exist_ok=True)

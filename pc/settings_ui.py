@@ -153,8 +153,9 @@ class SettingsWindow:
         self.host=tk.Frame(workspace,bg=ui.BG);self.host.pack(fill="both",expand=True)
         for key,title,description in self.navigation:
             page=ui.ScrollPage(self.host,px)
-            ui.label(page.inner,title,size=21).pack(anchor="w")
-            ui.label(page.inner,description,color=ui.MUTED,wraplength=px(560)).pack(anchor="w",pady=(px(7),px(25)))
+            if key != "api":
+                ui.label(page.inner,title,size=21).pack(anchor="w")
+                ui.label(page.inner,description,color=ui.MUTED,wraplength=px(560)).pack(anchor="w",pady=(px(7),px(25)))
             self.pages[key]=page
 
     def show_page(self, key):

@@ -58,9 +58,6 @@ class App:
     def __init__(self, initial_action=None, *, calendar=None, directory=DATA, offline=False):
         self.calendar = calendar
         self.repository = Repository(directory)
-        if calendar:
-            from deskbuddy.migrate import activate_model_defaults
-            activate_model_defaults(self.repository)
         migrate_api_profiles(self.repository, calendar.settings if calendar else None)
         self.api_keys = ApiKeyStore(directory)
         self.ai=AiClient(self.api_keys,directory)
@@ -79,6 +76,7 @@ class App:
         self.closed = False
         self.last_command = time.time_ns()
         self.pending_settings = None
+        self.pending_vision_check = False
         self.input_window = None
         self.settings_window = None
         self.note_window = None
@@ -319,11 +317,16 @@ class App:
             if not 1 <= settings["news_limit"] <= MAX_NEWS:
                 raise ValueError(f"新闻队列容量应为 1–{MAX_NEWS}。")
             shortcuts=[settings[key] for key in ("capture_hotkey","compose_hotkey")]
+            self.pending_vision_check = False
             if settings["screenshot_enabled"]:
                 shortcuts.append(settings["screenshot_hotkey"])
                 client,candidate=self.settings_ui.models.purpose_client_config(settings, "screenshot")
                 if not client.verified(candidate,"vision"):
-                    raise ValueError("请先在「模型」页验证截图识别所用接口的图片能力。")
+                    # The capture action also verifies the exact URL/model/key signature.
+                    # Saving a URL change must not require sending an image.
+                    if not self.repository.snapshot()["config"]["screenshot_enabled"]:
+                        raise ValueError("请先在「模型」页验证截图识别所用接口的图片能力。")
+                    self.pending_vision_check = True
             if self.calendar:
                 from calendar_pet.native import CALENDAR_SHORTCUT, CALENDAR_SHORTCUT_FALLBACK
 
@@ -348,7 +351,11 @@ class App:
             self.pending_api_keys = api_keys
             self.settings_save.configure(state="disabled")
             self.settings_status.set("正在保存…")
-            self.hotkeys.reload(settings)
+            hotkey_fields = ("capture_hotkey", "compose_hotkey", "screenshot_hotkey", "screenshot_enabled")
+            if all(settings[k] == snapshot["config"][k] for k in hotkey_fields):
+                self.events.put(("hotkeys_ready", None))
+            else:
+                self.hotkeys.reload(settings)
         except Exception as exc:
             self.settings_status.set(str(exc))
 
@@ -358,7 +365,8 @@ class App:
             self.settings_status.set(str(error or ""))
             if error is None:
                 self.settings_ui.models.committed()
-                self.settings_status.set("设置已保存")
+                self.settings_status.set("设置已保存。截图识别需重新验证图片后才能使用。"
+                                         if self.pending_vision_check else "设置已保存")
 
     def background_ai(self,kind,work,*,request_id=None):
         events = self.events
@@ -371,15 +379,6 @@ class App:
                 kind_out = kind
             events.put((kind_out, result if request_id is None else (request_id, result)))
         threading.Thread(target=run,daemon=True).start()
-
-    def verify_api(self):
-        try:
-            client,config=self.settings_ui.models.selected_client_config()
-            self.verify_button.configure(state="disabled")
-            self.settings_status.set("正在验证文字接口和合成测试图…")
-            self.background_ai("api_verified",lambda:client.verify(config))
-        except Exception as exc:
-            self.settings_status.set(str(exc))
 
     def start_screenshot(self):
         config = route_model(self.repository.snapshot()["config"], "screenshot")
@@ -429,6 +428,13 @@ class App:
 
 
     def poll(self):
+        try:
+            self.process_events()
+        finally:
+            if not self.closed:
+                self.poll_timer = self.root.after(80, self.poll)
+
+    def process_events(self):
         if getattr(self,"settings_window",None) and self.settings_window.winfo_exists() and time.monotonic() >= getattr(self,"news_status_checked_at",0):
             if getattr(self,"settings_ui",None):
                 self.settings_ui.refresh()
@@ -488,8 +494,10 @@ class App:
                     self.show_input()
                 elif kind == "settings":
                     self.show_settings()
-                elif kind=='wechat_login':
+                elif kind in ("wechat_login", "wechat_scan"):
                     self.show_wechat_login()
+                    if kind == "wechat_scan" and self.calendar:
+                        self.settings_ui.calendar_preferences.start_login()
                 elif kind in ('wechat_qr','wechat_code_required','wechat_connected'):
                     LOG.info('WeChat login progress: %s',kind)
                     window=getattr(self,'wechat_login_window',None)
@@ -507,22 +515,9 @@ class App:
                 elif kind in ("shared_models", "shared_models_error"):
                     if self.settings_window and self.settings_window.winfo_exists():
                         self.settings_ui.models.result(kind, value)
-                elif kind=="api_verified":
+                elif kind in ("api_verified", "api_verified_error"):
                     if self.settings_window and self.settings_window.winfo_exists():
-                        self.verify_button.configure(state="normal")
-                        client,config=self.settings_ui.models.selected_client_config()
-                        if client.verified(config, "vision"):
-                            if self.calendar:
-                                self.settings_status.set("文字和图片验证通过。可在「桌面与快捷键」启用截图。")
-                            else:
-                                self.settings["screenshot_enabled"].set(True)
-                                self.settings_status.set("文字与图片验证通过。保存后启用截图快捷键。")
-                        else:
-                            self.settings_status.set("配置已变化，请重新验证。")
-                elif kind=="api_verified_error":
-                    if self.settings_window and self.settings_window.winfo_exists():
-                        self.verify_button.configure(state="normal")
-                        self.settings_status.set(value)
+                        self.settings_ui.models.verification_result(kind, value)
                 elif kind == "capture":
                     try:
                         self.enqueue(value)  # Never opens a window or toast.
@@ -565,8 +560,9 @@ class App:
                     try:
                         for reference, key in api_keys.items():
                             api_key_store(self.repository.directory, reference).save(key)
+                        old_config = self.repository.snapshot()["config"]
                         self.repository.configure(**settings)
-                        if api_keys:
+                        if api_keys or any(old_config.get(k) != settings[k] for k in ("model_apis", "model_routes")):
                             self.bridge.refresh_news()
                         if self.calendar:
                             self.calendar.request("save", self.pending_calendar)
@@ -588,8 +584,6 @@ class App:
             pass
         if not self.calendar:
             self.check_legacy_request()
-        if not self.closed:
-            self.poll_timer = self.root.after(80, self.poll)
 
     def check_legacy_request(self):
         request = DATA / "control.request"

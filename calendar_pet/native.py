@@ -3,8 +3,11 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import sys
+import os
+from pathlib import Path
+import logging
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QBuffer, QIODevice, QObject, QRect, Qt, Signal
+from PySide6.QtCore import QAbstractNativeEventFilter, QProcess, QBuffer, QIODevice, QObject, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -26,38 +29,103 @@ def set_taskbar_identity(app_id=APP_USER_MODEL_ID):
 
 
 class Hotkey(QAbstractNativeEventFilter):
-    ID = 0xCA17
+    # Separate application IDs let us acquire the primary before releasing
+    # the fallback. RegisterHotKey belongs to the Qt thread, not the registry.
+    PRIMARY = 0x4A17
+    FALLBACK = 0x4A18
+    KEY = 0x50
 
-    def __init__(self, callback, *, fallback=False):
+    def __init__(self, callback, *, fallback=False, override=False):
         super().__init__()
         self.callback = callback
-        self.ok = False
+        self.fallback = fallback
+        self.override = override
+        self.helper = None
+        self.active_id = None
         self.shortcut = ''
         self.registration_error = 0
-        if sys.platform == 'win32':
-            user32 = ctypes.WinDLL('user32', use_last_error=True)
-            modifiers = 0x0001 | 0x0002 | 0x4000
-            for shortcut, mask in ((CALENDAR_SHORTCUT, modifiers), (CALENDAR_SHORTCUT_FALLBACK, modifiers | 0x0004)):
-                if user32.RegisterHotKey(None, self.ID, mask, 0x50):
-                    self.ok = True
-                    self.shortcut = shortcut
-                    QApplication.instance().installNativeEventFilter(self)
-                    break
+        self.user32 = ctypes.WinDLL('user32', use_last_error=True) if sys.platform == 'win32' else None
+        self.retry()
+
+    @property
+    def ok(self):
+        return self.active_id is not None or self.helper is not None
+
+    def _start_override(self):
+        program = Path(os.environ.get("ProgramW6432", r"C:\Program Files")) / "AutoHotkey/v2/AutoHotkey64.exe"
+        script = Path(__file__).resolve().parents[1] / "tools/deskbuddy-calendar.ahk"
+        if not program.is_file() or not script.is_file():
+            return False
+        child = QProcess()
+        child.start(str(program), ["/ErrorStdOut", str(script), str(os.getpid())])
+        if not child.waitForReadyRead(2000) or bytes(child.readLine()).strip() != b"ready":
+            child.kill()
+            child.waitForFinished(1000)
+            logging.warning("Calendar shortcut override unavailable")
+            return False
+        self.helper = child
+        child.readyReadStandardOutput.connect(self._receive)
+        self.shortcut = CALENDAR_SHORTCUT
+        logging.info("Calendar shortcut override active: %s", self.shortcut)
+        return True
+
+    def _receive(self):
+        while self.helper is not None and self.helper.canReadLine():
+            if bytes(self.helper.readLine()).strip() == b"compose":
+                self.callback()
+
+    def _stop_override(self):
+        child, self.helper = self.helper, None
+        if child is not None:
+            child.kill()
+            child.waitForFinished(1000)
+            self.shortcut = ''
+
+    def retry(self):
+        if self.user32 is None or self.active_id == self.PRIMARY:
+            return False
+        if self.helper is not None and self.helper.state() == QProcess.ProcessState.NotRunning:
+            self._stop_override()
+        modifiers = 0x0001 | 0x0002 | 0x4000
+        for identifier, shortcut, mask in (
+                (self.PRIMARY, CALENDAR_SHORTCUT, modifiers),
+                (self.FALLBACK, CALENDAR_SHORTCUT_FALLBACK, modifiers | 0x0004)):
+            if not self.user32.RegisterHotKey(None, identifier, mask, self.KEY):
                 self.registration_error = ctypes.get_last_error()
-                if not fallback or self.registration_error != 1409:
-                    break
+                if self.ok or not self.fallback or self.registration_error != 1409:
+                    return False
+                if identifier == self.PRIMARY and self.override and self._start_override():
+                    return True
+                continue
+            self._stop_override()
+            if self.active_id is not None:
+                if not self.user32.UnregisterHotKey(None, self.active_id):
+                    self.registration_error = ctypes.get_last_error()
+                    self.user32.UnregisterHotKey(None, identifier)
+                    return False
+            else:
+                QApplication.instance().installNativeEventFilter(self)
+            self.active_id = identifier
+            self.shortcut = shortcut
+            if identifier == self.PRIMARY:
+                self.registration_error = 0
+            return True
+        return False
 
     def nativeEventFilter(self, event_type, message):
         if sys.platform == 'win32':
             msg = wintypes.MSG.from_address(int(message))
-            if msg.message == 0x0312 and msg.wParam == self.ID:
+            if msg.message == 0x0312 and msg.wParam == self.active_id:
                 self.callback()
                 return True, 0
         return False, 0
 
     def close(self):
-        if self.ok:
-            ctypes.windll.user32.UnregisterHotKey(None, self.ID)
+        self._stop_override()
+        if self.active_id is not None:
+            self.user32.UnregisterHotKey(None, self.active_id)
+            self.active_id = None
+            self.shortcut = ''
             QApplication.instance().removeNativeEventFilter(self)
 
 

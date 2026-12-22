@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Monotonic refresh phases: HN at 0/600/1200, GDELT at 300/900/1500."""
 import math
+from deskbuddy.backend import native
 
 
-class CollectionSchedule:
+class _PythonCollectionSchedule:
     """All RSS feeds share a 15-minute slot; slow work cannot shift the phase."""
     def __init__(self, now, interval=900):
         self.interval = interval
@@ -17,7 +18,7 @@ class CollectionSchedule:
         return max(0, self.next_due-now)
 
 
-class NewsSchedule:
+class _PythonNewsSchedule:
     def __init__(self, now, interval=600):
         self.interval = max(60, float(interval))
         self.reset(now)
@@ -40,3 +41,7 @@ class NewsSchedule:
         # Keep the original phase while skipping slots covered by Retry-After.
         while self.next_due[source] < now+seconds:
             self.next_due[source] += self.interval
+
+
+CollectionSchedule = native.CollectionSchedule if native else _PythonCollectionSchedule
+NewsSchedule = native.NewsSchedule if native else _PythonNewsSchedule

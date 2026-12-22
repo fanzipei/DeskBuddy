@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict, deque
 import copy
 import json
+from deskbuddy.backend import native
 import math
 import re
 import time
@@ -82,11 +83,16 @@ class ExplorationPlanner:
         delivered_ids, delivered_urls = delivered_news(snapshot)
         delivered=set(state["articles"]) | {str(identifier) for identifier in delivered_ids}
         clean=[]
+        index = native.HeadlineIndex(STOP) if native else None
         for item in sorted(candidates,key=lambda i:i.get("time",0),reverse=True):
             if str(item['id']) in delivered or article_digest(item['url']) in delivered_urls:continue
             if not now-48*3600<=item.get("time",0)<=now+600:continue
             if re.search(r"buy one get one|coupon code|weekend.*sale|领券|优惠券|限时抢购",item["title"],re.I):continue
-            if any(same_event(item,previous) for previous in clean):continue
+            if index is not None:
+                if not index.insert(item["url"], item["title"]):
+                    continue
+            elif any(same_event(item,previous) for previous in clean):
+                continue
             clean.append({**item,"recommendation_topic":topic_of(item)})
         cycle=state["cycle"]
         groups=defaultdict(deque)
@@ -117,6 +123,14 @@ class ExplorationPlanner:
     @staticmethod
     def mix(stories,reserved,limit):
         unique={item['id']:item for item in stories}
+        if native:
+            items = list(unique.values())
+            positions = {key: i for i, key in enumerate(unique)}
+            order = native.mix_order(
+                [(item["recommendation_topic"], item.get("publisher", "")) for item in items],
+                [positions[key] for key in reserved if key in positions], limit)
+            return [{**items[i], "recommendation_lane": "explore" if explore else "interest"}
+                    for i, explore in order]
         exploration=[unique[i] for i in reserved if i in unique]
         interest=[i for i in unique.values() if i['id'] not in reserved]
         result=[];topics=Counter();sources=Counter()

@@ -7,6 +7,9 @@
 /publish/
 /artifacts/
 /.venv/
+/native/target/
+/deskbuddy/_native*.pyd
+/deskbuddy/_native*.so
 /测试报告-*.md
 
 # Local bring-up scripts depend on private backups / old test firmware.

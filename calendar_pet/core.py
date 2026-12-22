@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 import uuid
 from zoneinfo import ZoneInfo
-from deskbuddy.models import MYLLM_MODEL, MYLLM_URL
+from deskbuddy.backend import native
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get('CALENDAR_PET_DATA', str(ROOT / 'data' / 'calendar')))
@@ -33,8 +33,8 @@ class Settings:
     pet_y: int = -1
     autostart: bool = False
     provider: str = 'ollama'
-    myllm_model: str = MYLLM_MODEL
-    shared_api_url: str = MYLLM_URL
+    myllm_model: str = ""
+    shared_api_url: str = ""
     shared_api_key_ref: str | None = None
     unsloth_url: str = 'http://127.0.0.1:8888'
     unsloth_model: str = 'default'
@@ -153,20 +153,26 @@ def occurrences(event: Event, first: date, last: date) -> list[Event]:
         if event.all_day and event.end:
             end_date = (datetime.fromisoformat(event.end) - timedelta(microseconds=1)).date()
         return [event] if origin.date() <= last and end_date >= first else []
+    if native:
+        days = native.occurrence_days(origin.date().toordinal(), first.toordinal(),
+                                      end_day.toordinal(), event.recurrence)
+    else:
+        days = _python_occurrence_days(origin.date(), first, end_day, event.recurrence)
     result = []
-    cursor = max(first, origin.date())
-    while cursor <= end_day:
-        delta = (cursor - origin.date()).days
-        match = (event.recurrence == 'daily' or
-                 event.recurrence == 'weekly' and delta % 7 == 0 or
-                 event.recurrence == 'monthly' and cursor.day == origin.day)
-        if match:
-            start = datetime.combine(cursor, origin.timetz())
-            duration = datetime.fromisoformat(event.end) - origin if event.end else None
-            result.append(replace(event, start=start.isoformat(),
-                                  end=(start + duration).isoformat() if duration else None))
-        cursor += timedelta(days=1)
+    duration = datetime.fromisoformat(event.end) - origin if event.end else None
+    for day in days:
+        start = datetime.combine(date.fromordinal(day), origin.timetz())
+        result.append(replace(event, start=start.isoformat(),
+                              end=(start + duration).isoformat() if duration else None))
     return result
+
+
+def _python_occurrence_days(origin, first, last, rule):
+    for n in range(max(first, origin).toordinal(), last.toordinal() + 1):
+        if (rule == 'daily' or
+                rule == 'weekly' and (n - origin.toordinal()) % 7 == 0 or
+                rule == 'monthly' and date.fromordinal(n).day == origin.day):
+            yield n
 
 
 def recent_events(events: list[Event], instant: datetime) -> list[Event]:

@@ -8,6 +8,7 @@ import time
 import zlib
 
 from PySide6.QtCore import QThread, Signal
+from deskbuddy.backend import native
 
 from .display import FRAME_BYTES
 from .device_data import deletion_ack, deletion_message, snapshot_packets
@@ -25,6 +26,9 @@ class TransferError(Exception):
 def packets(frame: bytes, frame_id: int, epoch: int, persist: bool = False, chunk: int = 173, rotation: int = 0, theme='light'):
     if rotation not in (0, 1, 2, 3) or len(frame) != (15000 if rotation % 2 else FRAME_BYTES):
         raise ValueError('Invalid framebuffer size')
+    if native:
+        yield from native.frame_packets(frame, frame_id, epoch, bool(persist), chunk, rotation, theme == 'dark')
+        return
     yield struct.pack('<BIIIIB', 1, frame_id, len(frame), zlib.crc32(frame), epoch, int(persist) | rotation << 1 | (8 if theme == 'dark' else 0))
     for offset in range(0, len(frame), chunk):
         yield struct.pack('<BIH', 2, frame_id, offset) + frame[offset:offset + chunk]

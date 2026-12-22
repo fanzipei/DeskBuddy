@@ -21,5 +21,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
         run: python -m pip install -r requirements.txt pytest
-      - name: Run PC unit tests (no hardware or external APIs)
+      - name: Build and test Rust engine
+        run: |
+          .\tools\build-native.ps1
+          cargo test --locked --manifest-path native/Cargo.toml
+      - name: Run PC unit tests with Rust
+        run: python -m pytest -q tests
+      - name: Run PC unit tests with Python fallback
+        env:
+          DESKBUDDY_PYTHON_ONLY: '1'
         run: python -m pytest -q tests

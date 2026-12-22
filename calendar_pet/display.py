@@ -6,6 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+from deskbuddy.backend import native
 
 from .core import Event, now, recent_events
 
@@ -147,6 +148,8 @@ def pack_frame(image: Image.Image) -> bytes:
         raise ValueError('Frame must be 300 × 400 or 400 × 300')
     # MSB first; 1 means black. Each row has four unused trailing bits.
     raw = image.convert('1').tobytes()
+    if native:
+        return native.pack_pixels(raw, image.width)
     frame = bytearray(b ^ 0xff for b in raw)
     stride = (image.width + 7) // 8
     if image.width % 8:

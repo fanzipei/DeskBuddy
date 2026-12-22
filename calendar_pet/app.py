@@ -92,13 +92,16 @@ class Controller(QObject):
         self.leave_timer.timeout.connect(self.check_hover)
         self.leave_timer.start(300)
         self.leave_count = 0
-        self.hotkey = None if offline else Hotkey(self.show_composer, fallback=embedded)
+        self.hotkey = None if offline else Hotkey(
+            self.show_composer, fallback=embedded,
+            override=embedded and (DATA / 'override-ctrl-alt-p').is_file())
         self.calendar_shortcut = self.hotkey.shortcut if self.hotkey else ''
-        tip = 'DeskBuddy · 拖动移动\n悬停看日历 · 点击记日程'
-        self.pet.setToolTip(tip + (f' · {self.calendar_shortcut}' if self.calendar_shortcut else ''))
         self.tray = QSystemTrayIcon(app_icon(), self)
-        self.tray.setToolTip('日历搭子 · Ctrl+Alt+P 记日程')
-        self.tray.setContextMenu(self.make_menu())
+        self.update_shortcut_labels()
+        self.shortcut_retry = QTimer(self)
+        self.shortcut_retry.timeout.connect(self.retry_shortcut)
+        if self.hotkey and embedded and self.hotkey.registration_error == 1409:
+            self.shortcut_retry.start(15000)
         self.tray.activated.connect(self.tray_activated)
         if not embedded:
             self.tray.show()
@@ -127,8 +130,9 @@ class Controller(QObject):
         # A hidden launcher can suppress the first native ShowWindow call.
         QTimer.singleShot(200, self.reveal_pet)
         if self.hotkey:
-            logging.info('Calendar shortcut: %s; registration error: %s',
-                         self.calendar_shortcut or 'unavailable', self.hotkey.registration_error)
+            logging.info('Calendar shortcut: %s; mode=%s; primary registration error: %s',
+                         self.calendar_shortcut or 'unavailable',
+                         'override' if self.hotkey.helper else 'native', self.hotkey.registration_error)
             if not self.hotkey.ok:
                 QTimer.singleShot(1000, lambda: self.notify('日历快捷键未注册', '可点击桌面日历小人或托盘中的“记日程”。'))
         self.app.aboutToQuit.connect(self.shutdown)
@@ -166,9 +170,33 @@ class Controller(QObject):
                 self.start_wechat_login(self.settings_dialog); return
         self.show_composer()
 
+    def update_shortcut_labels(self):
+        tip = 'DeskBuddy · 拖动移动\n悬停看日历 · 点击记日程'
+        self.pet.setToolTip(tip + (f' · {self.calendar_shortcut}' if self.calendar_shortcut else ''))
+        self.tray.setToolTip('DeskBuddy · ' + self.compose_label())
+        previous = self.tray.contextMenu()
+        self.tray_menu = self.make_menu()
+        self.tray.setContextMenu(self.tray_menu)
+        if previous is not None:
+            previous.deleteLater()
+
+    def compose_label(self):
+        return '记日程' + (f'  {self.calendar_shortcut}' if self.calendar_shortcut else '')
+
+    def retry_shortcut(self):
+        if self.tray_menu.isVisible() or not self.hotkey.retry():
+            return
+        self.calendar_shortcut = self.hotkey.shortcut
+        self.update_shortcut_labels()
+        if self.desktop:
+            self.desktop.calendar_shortcut = self.calendar_shortcut
+        logging.info('Calendar shortcut acquired: %s', self.calendar_shortcut)
+        if self.hotkey.active_id == Hotkey.PRIMARY:
+            self.shortcut_retry.stop()
+
     def make_menu(self):
         menu = QMenu()
-        compose = '记日程' + (f'  {self.calendar_shortcut}' if self.calendar_shortcut else '')
+        compose = self.compose_label()
         if self.desktop:
             menu.addAction('写便签', self.show_note_panel)
         for text, fn in [(compose, self.show_composer), ('查看日历', self.show_calendar),
@@ -727,6 +755,7 @@ class Controller(QObject):
         self.app.quit()
 
     def shutdown(self):
+        self.shortcut_retry.stop()
         self.server.close()
         self.save_position()
         if self.hotkey:

@@ -8,7 +8,7 @@ import re
 from urllib.parse import urlparse
 
 import httpx
-from deskbuddy.models import is_myllm
+from deskbuddy.models import API_AGENT
 from deskbuddy.api_profiles import profile_api_key
 from pc.secrets import ApiKeyStore
 from pc.summarizer import api_endpoint
@@ -82,7 +82,7 @@ class Ollama:
     def models(self):
         with httpx.Client(trust_env=False, timeout=8) as client:
             if self.settings.provider in OPENAI_PROVIDERS:
-                response = client.get(self.openai_base() + '/models', headers=self.headers())
+                response = client.get(self.openai_base() + '/models', headers={'User-Agent': API_AGENT, **self.headers()})
                 self.raise_error(response, self.settings.provider)
                 self._models = [{**item, 'name': item['id']} for item in response.json().get('data', [])]
                 return self._models
@@ -125,9 +125,7 @@ class Ollama:
             if self.settings.shared_api_key_ref is not None:
                 config["llm_key_ref"] = self.settings.shared_api_key_ref
             key = (profile_api_key(config, DATA.parent, ApiKeyStore(DATA.parent))
-                   if self.api_key is None or is_myllm(base) else self.api_key)
-            if not key and is_myllm(base):
-                raise ValueError('请在 Windows 环境变量中配置 MYLLM_API_KEY。')
+                   if self.api_key is None else self.api_key)
             return {'Authorization': 'Bearer ' + key} if key else {}
         key = self.api_key if self.api_key is not None else credentials.load(self.settings.provider).get('api_key', '')
         return {'Authorization': 'Bearer ' + key} if key else {}
@@ -176,12 +174,10 @@ class Ollama:
                        'response_format': {'type': 'json_schema', 'json_schema': {'name': 'calendar_result', 'schema': schema}}}
             if strata:
                 payload.update(reasoning_effort='none', chat_template_kwargs={'enable_thinking': False})
-            elif self.settings.provider == 'myllm' and is_myllm(self.settings.shared_api_url):
-                payload.update(max_tokens=min(tokens, 2200), chat_template_kwargs={'enable_thinking': False})
             elif self.settings.provider == 'unsloth':
                 payload.update(enable_thinking=False, enable_tools=False, enabled_tools=[], max_tool_calls_per_message=0)
             with httpx.Client(trust_env=False, timeout=httpx.Timeout(240, connect=8)) as client:
-                response = client.post(self.openai_base() + '/chat/completions', headers=self.headers(), json=payload)
+                response = client.post(self.openai_base() + '/chat/completions', headers={'User-Agent': API_AGENT, **self.headers()}, json=payload)
                 self.raise_error(response, self.settings.provider)
                 choice = response.json()['choices'][0]
             return {'message': choice['message'], 'done_reason': choice.get('finish_reason')}
