@@ -21,7 +21,8 @@ from .wechat import LoginWorker, WechatWorker, WechatQueue
 from .remote import understand as understand_remote, describe, event_label
 from .editor import EventEditor
 from .native import Hotkey, SnipOverlay, image_base64
-from .ui import CalendarPanel, Composer, Pet, app_icon, apply_theme
+from .ui import CalendarPanel, Composer, apply_theme
+from .pet import create_pet
 
 
 class Task(QThread):
@@ -62,8 +63,7 @@ class Controller(QObject):
         self.wechat_verify_needed = False
         self.remote_active = False
         self.wechat_queue = WechatQueue(self.store.path)
-        self.pet = Pet()
-        self.pet.setWindowIcon(app_icon())
+        self.pet = create_pet()
         screen = application.primaryScreen().availableGeometry()
         desired = QPoint(self.settings.pet_x, self.settings.pet_y)
         if self.settings.pet_x == -1 or not any(s.availableGeometry().contains(desired) for s in application.screens()):
@@ -623,4 +623,5 @@ class Controller(QObject):
         for worker in (self.wechat_worker, self.wechat_login_worker):
             if worker and worker.isRunning():
                 worker.requestInterruption(); worker.wait(14000)
+        self.pet.close()
         self.store.db.close()

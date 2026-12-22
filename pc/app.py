@@ -15,7 +15,8 @@ import time
 import tkinter as tk
 import webbrowser
 
-import pystray
+from deskbuddy.backend import native
+from .selection import capture_selection
 from PIL import Image
 from deskbuddy.api_profiles import api_key_store, migrate_api_profiles, route_model
 
@@ -44,6 +45,8 @@ def icon_image():
 
 
 class App:
+    shell = None
+
     def __init__(self, *, calendar, directory=DATA, offline=False):
         self.calendar = calendar
         self.repository = Repository(directory)
@@ -76,6 +79,34 @@ class App:
         self.sync_calendar_model()
         self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96)
         ui.install_theme(self.root, self.px)
+        self.offline = offline
+        self.setup_desktop()
+        if not offline:
+            self.bridge.start()
+            self.wechat.start()
+        self.update_tray()
+        self.poll_timer = self.root.after(80, self.poll)
+
+    def setup_desktop(self):
+        config = self.repository.snapshot()["config"]
+        if native and hasattr(native, "DesktopShell"):
+            try:
+                self.shell = native.DesktopShell(str(ROOT / "assets/deskbuddy.ico"), self.scale)
+                if not self.offline:
+                    self.shell.run_detached()
+            except OSError:
+                LOG.exception("Native desktop unavailable, using Python tray")
+                if self.shell:
+                    self.shell.stop()
+                    self.shell = None
+            else:
+                self.tray = self.shell
+                if not self.offline:
+                    self.reload_hotkeys(config, startup=True)
+                LOG.info("Tray, shortcuts and note windows: Rust/Win32")
+                return
+
+        import pystray
         self.hotkeys = Hotkeys(self.repository.snapshot()["config"], self.events)
         menu = [
             pystray.MenuItem("记日程…", lambda: self.events.put(("calendar_input", None))),
@@ -86,13 +117,49 @@ class App:
             pystray.MenuItem("退出", lambda: self.events.put(("quit", None))),
         ]
         self.tray = pystray.Icon("DeskBuddy", icon_image(), self.root.title(), pystray.Menu(*menu))
-        if not offline:
+        if not self.offline:
             self.tray.run_detached()
             self.hotkeys.start()
-            self.bridge.start()
-            self.wechat.start()
-        self.update_tray()
-        self.poll_timer = self.root.after(80, self.poll)
+
+    def reload_hotkeys(self, config, *, startup=False):
+        if self.offline:
+            self.events.put(("hotkeys_ready", None))
+        elif not self.shell:
+            self.hotkeys.reload(config)
+        else:
+            keys = [config["capture_hotkey"], config["compose_hotkey"]]
+            if config["screenshot_enabled"]:
+                keys.append(config["screenshot_hotkey"])
+            try:
+                self.shell.register_keys(keys)
+            except (ValueError, OSError) as exc:
+                self.events.put(("error" if startup else "hotkeys_error", str(exc)))
+            else:
+                if not startup:
+                    self.events.put(("hotkeys_ready", None))
+
+    def capture_for_note(self):
+        try:
+            self.events.put(("capture", capture_selection()))
+        except Exception as exc:
+            self.events.put(("capture_error", str(exc)))
+
+    def handle_shell_events(self):
+        for action, value in self.shell.events():
+            if action == "native_note":
+                try:
+                    self.enqueue(value)
+                except Exception as exc:
+                    self.shell.finish_input(str(exc))
+                    self.record_error(exc)
+                else:
+                    self.shell.finish_input("")
+            elif action == "native_capture":
+                threading.Thread(target=self.capture_for_note, daemon=True).start()
+            elif action == "native_voice":
+                self.root.after(160, self.start_voice)
+            else:
+                self.events.put((action, None))
 
     def px(self, value):
         return max(1, int(value*self.scale))
@@ -161,6 +228,8 @@ class App:
             self.input_hint.configure(text="Enter 发送 · Esc 收起", fg="#9b9ba2")
 
     def show_input(self):
+        if self.shell:
+            return self.shell.show_input()
         if self.input_window is None or not self.input_window.winfo_exists():
             self.build_input()
         self.input_hint.configure(text="Enter 发送 · Esc 收起", fg="#9b9ba2")
@@ -168,6 +237,9 @@ class App:
         self.text.focus_force()
 
     def hide_input(self):
+        if self.shell:
+            self.shell.hide_input()
+            return "break"
         if self.input_window:
             self.input_window.withdraw()
         return "break"
@@ -192,12 +264,13 @@ class App:
     def voice(self):
         self.voice_guard = time.monotonic()+5
         self.text.focus_force()
-        def start():
-            try:
-                voice_typing()
-            except Exception as exc:
-                self.record_error(exc, input_feedback=True)
-        self.root.after(160, start)
+        self.root.after(160, self.start_voice)
+
+    def start_voice(self):
+        try:
+            voice_typing()
+        except Exception as exc:
+            self.record_error(exc, input_feedback=True)
 
     def enqueue(self, value, *, edit_id=None):
         if edit_id is None:
@@ -311,7 +384,7 @@ class App:
             if all(settings[k] == snapshot["config"][k] for k in hotkey_fields):
                 self.events.put(("hotkeys_ready", None))
             else:
-                self.hotkeys.reload(settings)
+                self.reload_hotkeys(settings)
         except Exception as exc:
             self.settings_status.set(str(exc))
 
@@ -354,6 +427,8 @@ class App:
 
 
     def show_note(self, note):
+        if self.shell:
+            return self.shell.show_note(note["text"], bool(note.get("pinned")))
         self.hide_input()
         if self.note_window and self.note_window.winfo_exists():
             self.note_window.destroy()
@@ -391,6 +466,8 @@ class App:
                 self.poll_timer = self.root.after(80, self.poll)
 
     def process_events(self):
+        if self.shell:
+            self.handle_shell_events()
         if getattr(self,"settings_window",None) and self.settings_window.winfo_exists() and time.monotonic() >= getattr(self,"news_status_checked_at",0):
             if getattr(self,"settings_ui",None):
                 self.settings_ui.refresh()
@@ -513,7 +590,7 @@ class App:
                         LOG.info("Settings saved")
                         self.update_tray()
                     except Exception as exc:
-                        self.hotkeys.reload(self.repository.snapshot()["config"])
+                        self.reload_hotkeys(self.repository.snapshot()["config"])
                         self.settings_done(exc)
                 elif kind == "hotkeys_error":
                     self.pending_settings = None
@@ -530,10 +607,12 @@ class App:
     def quit(self):
         self.closed = True
         self.root.after_cancel(self.poll_timer)
-        self.hotkeys.stop()
+        if not self.shell:
+            self.hotkeys.stop()
         self.bridge.stop()
         self.wechat.stop()
         self.tray.stop()
+        self.tray = self.shell = None
         settings_ui = getattr(self, "settings_ui", None)
         if settings_ui:
             settings_ui.close()

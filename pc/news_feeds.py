@@ -105,7 +105,7 @@ class FeedCollector:
     def fetch_one(self, feed, config, now):
         key, _, _, url = feed
         cached = self.cache.get(key, {})
-        headers = {"User-Agent": "DeskCompanion/3.0 (personal RSS reader)",
+        headers = {"User-Agent": "DeskBuddy/3.0 (personal RSS reader)",
                    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml"}
         for field, header in (("etag", "If-None-Match"), ("modified", "If-Modified-Since")):
             if cached.get(field):

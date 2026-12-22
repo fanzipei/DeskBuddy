@@ -1,11 +1,24 @@
+mod agenda;
 mod article;
+#[cfg(windows)]
+mod credentials;
+mod dates;
 mod headlines;
+mod ics;
+#[cfg(windows)]
+mod mascot;
 mod mix;
 mod news_queue;
 mod notes;
+#[cfg(windows)]
+mod pet;
+mod recommend;
 mod recurrence;
 mod schedule;
+#[cfg(windows)]
+mod shell;
 mod storage;
+mod wechat;
 use pyo3::prelude::*;
 
 mod calendar_wire;
@@ -34,6 +47,27 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(news_queue::merge_feeds, module)?)?;
     module.add_function(wrap_pyfunction!(news_queue::retained_news, module)?)?;
     module.add_function(wrap_pyfunction!(news_queue::merge_read, module)?)?;
-    module.add("API_VERSION", 2)?;
+    module.add_function(wrap_pyfunction!(dates::relative_day, module)?)?;
+    module.add_function(wrap_pyfunction!(dates::week_context, module)?)?;
+    module.add_function(wrap_pyfunction!(dates::sent_day, module)?)?;
+    module.add_function(wrap_pyfunction!(dates::normalize_dates, module)?)?;
+    #[cfg(windows)]
+    {
+        module.add_class::<shell::DesktopShell>()?;
+        module.add_function(wrap_pyfunction!(credentials::dpapi, module)?)?;
+        module.add_class::<pet::Mascot>()?;
+        module.add_function(wrap_pyfunction!(mascot::mascot_pixels, module)?)?;
+        module.add_function(wrap_pyfunction!(shell::parse_hotkey, module)?)?;
+        module.add_function(wrap_pyfunction!(shell::popup_position, module)?)?;
+    }
+    module.add_function(wrap_pyfunction!(recommend::explore_pool, module)?)?;
+    module.add_function(wrap_pyfunction!(recommend::compact_preferences, module)?)?;
+    module.add_function(wrap_pyfunction!(recommend::batch_budget, module)?)?;
+    module.add_function(wrap_pyfunction!(wechat::news_request, module)?)?;
+    module.add_function(wrap_pyfunction!(wechat::news_pages, module)?)?;
+    module.add_function(wrap_pyfunction!(ics::export_ics, module)?)?;
+    module.add_function(wrap_pyfunction!(agenda::agenda_rows, module)?)?;
+    module.add_function(wrap_pyfunction!(agenda::device_snapshot, module)?)?;
+    module.add("API_VERSION", 3)?;
     Ok(())
 }

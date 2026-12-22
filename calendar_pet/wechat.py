@@ -64,7 +64,7 @@ class ILink:
             else:
                 body = dict(body or {})
                 if not login:
-                    body['base_info'] = {'channel_version': VERSION, 'bot_agent': 'CalendarPet/' + __version__}
+                    body['base_info'] = {'channel_version': VERSION, 'bot_agent': 'DeskBuddy/' + __version__}
                 response = client.post(self.base + path, json=body, headers=self.headers())
             return self.decode(response)
 
@@ -92,7 +92,7 @@ class ILink:
         # still allowing app shutdown/source changes to cancel it promptly.
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(40, connect=8)) as client:
             task = asyncio.create_task(client.post(self.base + '/ilink/bot/getupdates', headers=self.headers(), json={
-                'get_updates_buf': cursor, 'base_info': {'channel_version': VERSION, 'bot_agent': 'CalendarPet/' + __version__}}))
+                'get_updates_buf': cursor, 'base_info': {'channel_version': VERSION, 'bot_agent': 'DeskBuddy/' + __version__}}))
             try:
                 while not interrupted():
                     done, _ = await asyncio.wait({task}, timeout=0.5)

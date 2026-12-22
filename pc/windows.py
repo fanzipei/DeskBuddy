@@ -6,6 +6,7 @@ from ctypes import wintypes as w
 import logging
 import queue
 import threading
+from deskbuddy.backend import native
 from .placement import popup_position
 from .selection import capture_selection
 
@@ -124,6 +125,8 @@ def voice_typing():
 
 
 def parse_hotkey(value):
+    if native and hasattr(native, "parse_hotkey"):
+        return native.parse_hotkey(value)
     pieces = [piece.strip().upper() for piece in value.split("+")]
     if len(pieces) < 2 or len(set(pieces)) != len(pieces):
         raise ValueError("快捷键请使用 Ctrl+Alt+J 这样的格式。")

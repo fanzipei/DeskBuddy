@@ -2,12 +2,17 @@
 from datetime import date, timedelta
 import re
 
+from deskbuddy.backend import native
+
 WEEKDAY = re.compile(r'^(上上|下下|上|下|本|这)?(?:个)?(?:周|星期|礼拜)([一二三四五六日天1-7])$')
 RELATIVE = re.compile(r'(?:上上|下下|上|下|本|这)(?:个)?(?:周|星期|礼拜)[一二三四五六日天1-7]|大后天|后天|明天|明日|今天|今日|昨天|昨日|前天')
 ABSOLUTE = re.compile(r'(?:(\d{4})[年/.-])?(\d{1,2})[月/.-](\d{1,2})(?:日|号)?')
 
 
 def relative_day(expression: str, anchor: date):
+    if native:
+        day = native.relative_day(expression, anchor.toordinal())
+        return date.fromordinal(day) if day is not None else None
     expression = re.sub(r'\s+', '', expression)
     offset = {'今天': 0, '今日': 0, '明天': 1, '明日': 1, '后天': 2, '大后天': 3,
               '昨天': -1, '昨日': -1, '前天': -2}.get(expression)
@@ -25,6 +30,8 @@ def relative_day(expression: str, anchor: date):
 
 
 def week_context(anchor: date):
+    if native:
+        return native.week_context(anchor.toordinal())
     lines = []
     monday = anchor - timedelta(days=anchor.weekday())
     for name, offset in [('上周', -1), ('本周', 0), ('下周', 1), ('下下周', 2)]:
@@ -35,6 +42,9 @@ def week_context(anchor: date):
 
 def sent_day(label: str, today: date):
     """Resolve only copied message labels; a clock alone cannot be a date."""
+    if native and not any(c.isdecimal() and not c.isascii() for c in label):
+        day = native.sent_day(label, today.toordinal())
+        return date.fromordinal(day) if day is not None else None
     match = ABSOLUTE.search(label)
     if match:
         year, month, day = match.groups()
@@ -56,6 +66,8 @@ def sent_day(label: str, today: date):
 
 
 def normalize_dates(text: str, anchor: date | None):
+    if native and not any(c.isdecimal() and not c.isascii() for c in text):
+        return native.normalize_dates(text, anchor.toordinal() if anchor else None)
     matches = list(RELATIVE.finditer(text))
     if not matches:
         return text

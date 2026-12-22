@@ -125,7 +125,7 @@ class Clipboard:
         # Use a real owner window: OpenClipboard(NULL) + EmptyClipboard cannot set data.
         if not snapshot:
             return
-        window=self.user.CreateWindowExW(0,"STATIC","DeskCompanion clipboard",0,0,0,0,0,
+        window=self.user.CreateWindowExW(0,"STATIC","DeskBuddy clipboard",0,0,0,0,0,
             ctypes.c_void_p(-3),None,None,None)  # HWND_MESSAGE; never visible or focused.
         if not window:
             raise OSError("无法恢复剪贴板。")

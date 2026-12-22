@@ -1,30 +1,21 @@
 # Copyright 2026 fanzipei. SPDX-License-Identifier: Apache-2.0
 """Read existing curated briefs through the calendar's single WeChat connection."""
 import json
-import re
+from calendar_pet.news_routing import news_request
+from deskbuddy.backend import native
 
 from .secrets import _transform
 from .core import safe_web_url
 
 
-def news_request(text):
-    """Conservative local query intent; recording/reminding keeps its old route."""
-    text = text.strip()
-    if not (re.search(r'新闻|简讯|资讯', text) or
-            re.search(r'(?:未读|已读|推送)(?:的)?(?:信息|消息)', text)):
-        return None
-    if re.search(r'便签[：:]|提醒|闹钟|记下|记住|记一下|记一笔|帮我记|记录|写下|存下|存一下|保存|安排|预约|会议|日历', text):
-        return None
-    if not re.search(r'发给|发我|给我|推送|未读|看看|看一看|看下|看一下|阅读|列出|查看|最近|最新', text):
-        return None
-    count = re.search(r'(\d{1,3})\s*(?:条|篇|则)', text)
-    return {'unread_only': '未读' in text or not bool(re.search(r'(?:包括|含|所有|全部).*已读|(?:全部|所有)(?:的)?新闻|已读(?:的)?新闻', text)),
-            'limit': max(1, min(50, int(count[1]))) if count else 50,
-            'headlines_only': bool(re.search(r'只.*标题|仅.*标题', text))}
-
-
 def format_news(items, remaining=0, headlines_only=False):
     """Each article's final part carries its read receipt. Never truncate a brief."""
+    if native:
+        rows = [(item.get("title_zh") or item["title"], item.get("publisher") or item.get("domain") or "新闻",
+                 "" if headlines_only else item.get("summary", ""), safe_web_url(item.get("url")) or "")
+                for item in items]
+        return [{"text": text, "ids": [] if index is None else [items[index]["id"]]}
+                for text, index in native.news_pages(rows, remaining)]
     if not items:
         return [{'text': '当前没有未读新闻。队列会在下一轮采集后继续更新；已读新闻可用“看看全部新闻”查看。', 'ids': []}]
     parts = []

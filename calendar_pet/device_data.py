@@ -14,6 +14,13 @@ ACTION_ID = re.compile(r'^[0-9a-f]{16}$')
 
 
 def snapshot(events, rotation=0, theme='light'):
+    if native:
+        events = list(events)
+        items = [(e.id, e.title, e.start, e.end, e.has_time, e.location, e.recurrence, e.repeat_until)
+                 for e in events]
+        raw = native.device_snapshot(items, rotation, theme)
+        if raw is not None:
+            return raw
     rows = []
     for event in sorted(events, key=lambda e: e.start):
         if not HEX_ID.fullmatch(event.id):

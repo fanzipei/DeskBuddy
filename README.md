@@ -33,14 +33,16 @@ Windows 电脑可单独运行桌面日历和便签。按需选购下面的显示
 
 ### 启用 Rust 核心（Windows，可选）
 
-当前 Rust 扩展接口版本为 2。升级后请重新编译，不需要刷写设备或转换已有数据。
+当前 Rust 扩展接口版本为 3。升级后请重新编译，不需要刷写设备或转换已有数据。
 
-- 日历和触屏使用 Rust 计算重复日期、打包像素、处理蓝牙分包和触屏消息帧。
+- Rust 直接创建 Windows 桌宠、系统托盘和便签输入、预览窗口。桌宠使用透明分层窗口绘制，支持跨屏拖动、悬停和日期更新。触屏相关的全局快捷键由 Rust 注册，修改时若发生冲突会保留原组合。
+- 日历使用 Rust 解析中文相对日期、筛选日期区间、计算重复日程、导出 ICS 并生成设备日程快照。日历和触屏的像素打包、蓝牙分包和触屏消息帧也由 Rust 处理。
 - 便签用 Rust 合并设备记录与离线操作，计算显示顺序、删除版本链和回执结果。状态文件和新闻缓存沿用原 JSON 格式，由 Rust 写入同目录临时文件，同步到磁盘后再替换旧文件。
-- 新闻使用 Rust 进行刷新调度、标题去重、上下文用量估算、正文清理与切分、推荐混排、多来源合并、队列保留和已读记录合并。
-- Python 继续管理桌面界面、蓝牙连接、微信、网络请求、HTML 解析、模型调用、JSON 序列化及日历 SQLite 数据库。
+- 新闻使用 Rust 进行刷新调度、标题去重、候选轮换与探索评分、偏好压缩、上下文预算计算、正文清理与切分、推荐混排、多来源合并、队列保留和已读记录合并。
+- 微信新闻查询、长消息分段和已读回执分配迁入 Rust。模型密钥和微信凭据通过同一套 Windows DPAPI 封装读写，沿用原文件。
+- 当前仍需 Python 环境。悬浮日历面板、日程编辑与设置窗口使用 Qt / Tk，蓝牙连接、微信收发、模型请求和 SQLite 事务仍由 Python 管理。未加载扩展时可继续使用 Python 界面和业务逻辑。
 
-先安装 Rust stable（x64 MSVC，1.88 或更新）和 Visual Studio 的 C++ 桌面开发工具。首次安装可在上面的安装命令末尾加 `-BuildNative`。已有安装请从托盘退出 DeskBuddy，再在项目根目录执行以下命令。
+先安装 Rust stable（x64 MSVC，1.88 或更新）和 Visual Studio 的 C++ 桌面开发工具。安装脚本检测到 Cargo 后会自动编译。加 `-BuildNative` 可要求构建必须成功，加 `-SkipNative` 可跳过编译。已有安装请从托盘退出 DeskBuddy，再在项目根目录执行以下命令。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-native.ps1
@@ -79,7 +81,7 @@ cargo test --locked --manifest-path native/Cargo.toml
 | `deskbuddy/`、`calendar_pet/`、`pc/` | Windows 启动、桌面日历、触屏同步、模型和微信接入 |
 | `calendar-hardware/CalendarDisplay/` | 4.2 英寸日历屏固件，使用 Arduino ESP32 和 U8g2 |
 | `device349/`、`device/` | 触屏及旧款便签屏固件，使用 ESP-IDF |
-| `touch349/` | 独立的触屏蓝牙演示 |
+| `touch349/` | 三按钮蓝牙演示，专用入口为 [Run-ButtonsDemo.bat](touch349/Run-ButtonsDemo.bat)，不用于日常便签同步 |
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest

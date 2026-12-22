@@ -11,7 +11,7 @@ $env:IDF_SKIP_CHECK_SUBMODULES = '1'
 $env:PYTHONUTF8 = '1'
 $env:Path = "$env:IDF_PYTHON_ENV_PATH\Scripts;$EspRoot\tools\tools\cmake\3.30.2\bin;$EspRoot\tools\tools\ninja\1.12.1;$EspRoot\tools\tools\xtensa-esp-elf\esp-13.2.0_20240530\xtensa-esp-elf\bin;$env:Path"
 $idfPython = Join-Path $env:IDF_PYTHON_ENV_PATH 'Scripts\python.exe'
-$scratchBuild = Join-Path $env:TEMP 'desk-companion-idf-build'
+$scratchBuild = Join-Path $env:TEMP 'deskbuddy-rlcd-notes-build'
 $distribution = Join-Path $projectRoot 'device\dist'
 New-Item -ItemType Directory -Force -Path $distribution | Out-Null
 Push-Location (Join-Path $projectRoot 'device')

@@ -27,6 +27,8 @@ jobs:
           cargo test --locked --manifest-path native/Cargo.toml
       - name: Run PC unit tests with Rust
         run: python -m pytest -q tests
+      - name: Exercise native desktop with temporary data
+        run: python -m deskbuddy --smoke-test
       - name: Run PC unit tests with Python fallback
         env:
           DESKBUDDY_PYTHON_ONLY: '1'

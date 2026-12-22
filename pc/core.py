@@ -695,7 +695,7 @@ class HackerNews:
 
     def _get(self, path, mode):
         opener = build_opener(proxy_handler(mode,self.network))
-        request = Request(self.BASE + path, headers={"User-Agent": "DeskCompanion/1.0"})
+        request = Request(self.BASE + path, headers={"User-Agent": "DeskBuddy/1.0"})
         with opener.open(request, timeout=10) as response:
             raw = response.read(4 * 1024 * 1024 + 1)
         if len(raw) > 4 * 1024 * 1024:
@@ -750,7 +750,7 @@ class GdeltDoc:
         params = {"query": query, "mode": "artlist", "format": "json", "maxrecords": min(250, max(1, limit)),
                   "timespan": "1d", "sort": "datedesc"}
         opener = build_opener(proxy_handler(mode,self.network))
-        request = Request(self.BASE+"?"+urlencode(params), headers={"User-Agent": "DeskCompanion/1.1"})
+        request = Request(self.BASE+"?"+urlencode(params), headers={"User-Agent": "DeskBuddy/1.1"})
         with opener.open(request, timeout=20) as response:
             raw = response.read(4*1024*1024+1)
         if len(raw) > 4*1024*1024:

@@ -1,8 +1,15 @@
 """Local news query intent; no model or network calls."""
 import re
+from deskbuddy.backend import native
+
 
 def news_request(text):
     """Conservative local query intent; recording/reminding keeps its old route."""
+    if native and not any(c.isdecimal() and not c.isascii() for c in text):
+        result = native.news_request(text)
+        if result is None:
+            return None
+        return dict(zip(("unread_only", "limit", "headlines_only"), result))
     text = text.strip()
     if not (re.search(r'新闻|简讯|资讯', text) or
             re.search(r'(?:未读|已读|推送)(?:的)?(?:信息|消息)', text)):

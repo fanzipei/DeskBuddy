@@ -14,7 +14,7 @@ class EventEditor(QDialog):
     def __init__(self, event, apply, occurrence=None):
         super().__init__(None, Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
         self.record, self.apply = event, apply
-        self.setWindowTitle('日历搭子 · 修改日程')
+        self.setWindowTitle('DeskBuddy · 修改日程')
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.resize(590, 690)
         layout = QVBoxLayout(self); layout.setContentsMargins(24, 22, 24, 22); layout.setSpacing(12)

@@ -22,7 +22,7 @@
 
 ```powershell
 cd device
-idf.py -B "$env:TEMP\desk-companion-idf-build" build
+idf.py -B "$env:TEMP\deskbuddy-rlcd-notes-build" build
 ```
 
 或使用仓库脚本，它会将产物复制到 `device/dist/`：

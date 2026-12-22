@@ -128,6 +128,10 @@ def run(args, directory):
 
         if args.smoke_test:
             assert calendar.pet.isVisible() and calendar.desktop is desktop and calendar.panel.tabs.count() == 2
+            from .backend import native
+            if native is not None:
+                from calendar_pet.pet import NativePet
+                assert isinstance(calendar.pet, NativePet)
             def check_note_panel():
                 calendar.panel.write_note()
                 calendar.panel.note_edit.setPlainText("悬浮面板测试便签")

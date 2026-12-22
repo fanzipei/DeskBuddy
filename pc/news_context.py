@@ -25,6 +25,8 @@ def tokens(text):
 
 
 def compact_preferences(skill, budget):
+    if native:
+        return native.compact_preferences(skill, START, END, budget)
     manual, _, learned = skill.partition(START)
     manual = re.sub(r"^---.*?---\s*", "", manual, flags=re.S)
     groups = [manual, learned.partition(END)[0]]
@@ -109,12 +111,16 @@ class NewsContext:
             if translating and len(batch) < len(rows):
                 payload.pop("previous_response", None)
             content = encode(payload)
-            output_tokens = 768 if learning else 192 + 128 * len(batch)
-            budget = window - 128 - output_tokens
-            if selecting:
-                output_tokens = 192 + 6 * min(limit, len(batch))
-                budget = min(3072, window * 3 // 4, window - 128 - output_tokens)
-            fits = tokens(system) + tokens(content) <= budget
+            if native:
+                fits, output_tokens = native.batch_budget(window, system, content, len(batch), limit,
+                                                           learning, selecting)
+            else:
+                output_tokens = 768 if learning else 192 + 128 * len(batch)
+                budget = window - 128 - output_tokens
+                if selecting:
+                    output_tokens = 192 + 6 * min(limit, len(batch))
+                    budget = min(3072, window * 3 // 4, window - 128 - output_tokens)
+                fits = tokens(system) + tokens(content) <= budget
             if not fits and len(batch) <= 1:
                 raise ValueError("单条新闻和提示超出当前模型可用窗口。")
             if fits:

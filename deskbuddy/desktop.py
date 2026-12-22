@@ -212,6 +212,9 @@ class CalendarLink:
                 self.request("quit")
 
         try:
+            from .backend import native
+            if native is not None:
+                assert isinstance(desktop.shell, native.DesktopShell)
             desktop.show_settings("screen")
             window = desktop.settings_window
             assert desktop.settings_ui.selected == "screen"

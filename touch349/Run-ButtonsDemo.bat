@@ -1,7 +1,7 @@
 @echo off
-cd /d "%~dp0"
+cd /d "%~dp0.."
 if not exist ".venv\Scripts\pythonw.exe" (
-  echo Please run setup-pc.ps1 first.
+  echo Run setup-pc.ps1 in the DeskBuddy root first.
   pause
   exit /b 1
 )

@@ -2,6 +2,13 @@
 
 Copyright (C) 2026 fanzipei. Original Desk Companion code is licensed under Apache-2.0; see LICENSE and NOTICE. This does **not** replace the licenses of the components below.
 
+## Rust desktop dependencies
+
+The optional native extension uses PyO3, windows-sys, tiny-skia, chrono, chrono-tz,
+regex, serde, serde_json and crc32fast. The exact versions are pinned in
+[native/Cargo.lock](native/Cargo.lock). Use `cargo metadata --locked --manifest-path native/Cargo.toml`
+to inspect the licenses of the resolved dependencies when distributing binaries.
+
 ## Vendored firmware components
 
 ### U8g2

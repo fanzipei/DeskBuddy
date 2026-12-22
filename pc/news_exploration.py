@@ -95,6 +95,14 @@ class ExplorationPlanner:
                 continue
             clean.append({**item,"recommendation_topic":topic_of(item)})
         cycle=state["cycle"]
+        if native:
+            rows = [(item["id"], item.get("publisher", item.get("domain", "")),
+                     item.get("publisher", ""), item["recommendation_topic"], item.get("time", 0))
+                    for item in clean]
+            indices, reserved = native.explore_pool(rows, stats, state["recent_topics"], cycle,
+                                                     config["news_limit"], config.get("news_exploration_percent", 30), now)
+            return {"state": state, "pool": [clean[i] for i in indices], "reserved": reserved,
+                    "budget": len(reserved), "delivered": delivered}
         groups=defaultdict(deque)
         for item in sorted(clean,key=lambda i:(str(i['id']) in delivered,-i.get('time',0))):groups[item.get('publisher',item.get('domain',''))].append(item)
         names=sorted(groups);names=names[cycle%len(names):]+names[:cycle%len(names)] if names else []

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QMessageBox, QStyledItemDelegate
 from PySide6.QtGui import QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
 from PySide6.QtWidgets import QApplication, QCalendarWidget, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton, QTextEdit, QToolButton, QVBoxLayout, QWidget, QTabWidget
 
+from deskbuddy.backend import native
 from .core import now
 
 STYLE = '''
@@ -205,6 +206,10 @@ def mascot_paint(p: QPainter, rect: QRectF, day: int, phase: float = 0, hover=Fa
 
 
 def app_icon():
+    if native and hasattr(native, "mascot_pixels"):
+        pixels = native.mascot_pixels(now().day, 2)
+        image = QImage(pixels, 232, 252, QImage.Format.Format_ARGB32_Premultiplied)
+        return QIcon(QPixmap.fromImage(image))
     pix = QPixmap(128, 128)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)

@@ -5,6 +5,7 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
+from deskbuddy.backend import native
 
 
 class Blob(ctypes.Structure):
@@ -12,6 +13,8 @@ class Blob(ctypes.Structure):
 
 
 def _transform(value, protect):
+    if native and hasattr(native, "dpapi"):
+        return native.dpapi(value, protect)
     crypt = ctypes.WinDLL("crypt32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     buffer = ctypes.create_string_buffer(value)

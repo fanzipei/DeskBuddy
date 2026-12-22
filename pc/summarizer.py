@@ -124,7 +124,7 @@ class ArticleParser(HTMLParser):
 
 def _article_text(url, route, timeout, config=None):
     public_article_url(url)
-    request = Request(url, headers={"User-Agent": "DeskCompanion/2.0 (+news-reader)", "Accept": "text/html,text/plain"})
+    request = Request(url, headers={"User-Agent": "DeskBuddy/2.0 (+news-reader)", "Accept": "text/html,text/plain"})
     with build_opener(ArticleRedirect(),proxy_handler(route,config)).open(request, timeout=timeout) as response:
         kind = response.headers.get_content_type()
         if kind not in ("text/html", "text/plain", "application/xhtml+xml"):
@@ -157,7 +157,7 @@ def article_text(url, timeout=6, config=None):
 def related_reports(story, config=None):
     """Best-effort public search; only use related, dated news as additional evidence."""
     endpoint="https://www.bing.com/search?"+urlencode({"q":story["title"],"format":"rss"})
-    request=Request(endpoint,headers={"User-Agent":"DeskCompanion/2.1"})
+    request=Request(endpoint,headers={"User-Agent":"DeskBuddy/2.1"})
     root=None
     for route in connection_routes(config):
         try:

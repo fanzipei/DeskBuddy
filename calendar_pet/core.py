@@ -158,6 +158,11 @@ def occurrences(event: Event, first: date, last: date) -> list[Event]:
                                       end_day.toordinal(), event.recurrence)
     else:
         days = _python_occurrence_days(origin.date(), first, end_day, event.recurrence)
+    return _expand(event, days)
+
+
+def _expand(event, days):
+    origin = event.dt
     result = []
     duration = datetime.fromisoformat(event.end) - origin if event.end else None
     for day in days:
@@ -210,6 +215,15 @@ class Store:
         return [Event(**json.loads(row[0])) for row in self.db.execute('SELECT body FROM events')]
 
     def between(self, first: date, last: date):
+        if native:
+            rows = [row[0] for row in self.db.execute("SELECT body FROM events")]
+            matches = native.agenda_rows(rows, first.toordinal(), last.toordinal())
+            if matches is not None:
+                found = []
+                for index, days in matches:
+                    event = Event(**json.loads(rows[index]))
+                    found.extend(_expand(event, days) if days else [event])
+                return sorted(found, key=lambda e: e.start)
         return sorted((occ for event in self.all() for occ in occurrences(event, first, last)), key=lambda e: e.start)
 
     def delete_from_device(self, action: str, event_id: str) -> Event | None:
@@ -324,9 +338,20 @@ class Store:
                     if not event.has_time and event.reminder_minutes >= 0]
 
     def export_ics(self, path: Path):
+        if native:
+            rows = [row[0] for row in self.db.execute("SELECT body FROM events")]
+            try:
+                content = native.export_ics(rows, int(now().timestamp()))
+            except ValueError:
+                # Older stores may have non-RFC3339 dates accepted by fromisoformat.
+                pass
+            else:
+                path.write_bytes(content.encode("utf-8"))
+                return
+
         def escape(s):
             return s.replace('\\', '\\\\').replace('\n', '\\n').replace(',', '\\,').replace(';', '\\;')
-        lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//CalendarPet//ZH', 'CALSCALE:GREGORIAN']
+        lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//DeskBuddy//ZH', 'CALSCALE:GREGORIAN']
         for e in self.all():
             lines += ['BEGIN:VEVENT', f'UID:{e.id}@calendar-pet', 'DTSTAMP:' + now().astimezone(ZoneInfo('UTC')).strftime('%Y%m%dT%H%M%SZ'),
                       'SUMMARY:' + escape(e.title)]

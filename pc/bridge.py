@@ -20,6 +20,8 @@ from .news_recommender import NewsRecommender, INTERVAL
 from .news_model_config import is_local, settings_signature, model_name, stage_config
 
 LOG = logging.getLogger(__name__)
+# Published BLE identity used by both generations of touch firmware.
+TOUCH_BLE_NAME = "DeskCompanion"
 
 
 class Bridge:
@@ -184,7 +186,7 @@ class Bridge:
             if value.get("kind") in ("browsed", "opened", "pinned"):
                 self.repository.mark_news_read([value.get("id")])
             config=self.repository.snapshot()["config"]
-            self.recommender.preferences.record(value, config.get("device_address") or "DeskCompanion")
+            self.recommender.preferences.record(value, config.get("device_address") or TOUCH_BLE_NAME)
             self.wake()
         elif value.get("event")=="display_changed":
             # Touchscreen preferences become the PC's desired configuration too.
@@ -256,14 +258,14 @@ class Bridge:
                 config = self.repository.snapshot()["config"]
                 address = config["device_address"].strip()
                 if not address:
-                    device = await BleakScanner.find_device_by_name("DeskCompanion", timeout=8)
+                    device = await BleakScanner.find_device_by_name(TOUCH_BLE_NAME, timeout=8)
                     if device is None:
-                        raise RuntimeError("没有发现 DeskCompanion，请开机并靠近电脑。")
+                        raise RuntimeError("没有发现触屏（DeskCompanion），请开机并靠近电脑。")
                 else:
                     device = address
                 async with BleakClient(device, timeout=15, winrt={"use_cached_services": False}) as client:
                     if client.services.get_service(SERVICE) is None:
-                        raise RuntimeError("设备尚未运行桌面小伴侣固件。")
+                        raise RuntimeError("设备尚未运行 DeskBuddy 便签屏固件。")
                     protocol = Protocol(client, self.event)
                     await protocol.start()
                     clock_sync=ClockSync()
@@ -311,7 +313,7 @@ class Bridge:
                             if pending.get("dropped"):
                                 LOG.warning("Offline news feedback ring exceeded: %s older records unavailable",pending["dropped"])
                             for record in records:
-                                self.recommender.preferences.record(record, config.get("device_address") or "DeskCompanion")
+                                self.recommender.preferences.record(record, config.get("device_address") or TOUCH_BLE_NAME)
                             if records:
                                 acknowledged = await protocol.request({"op":"news_feedback_ack", "seq":max(item["seq"] for item in records)})
                                 if not acknowledged.get("ok"):

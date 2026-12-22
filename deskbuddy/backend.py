@@ -7,7 +7,7 @@ native = None
 if os.environ.get("DESKBUDDY_PYTHON_ONLY") != "1":
     try:
         engine = import_module("deskbuddy._native")
-        if getattr(engine, "API_VERSION", None) != 2:
+        if getattr(engine, "API_VERSION", None) != 3:
             raise ImportError("Rebuild with tools/build-native.ps1")
         native = engine
     except ModuleNotFoundError as exc:
