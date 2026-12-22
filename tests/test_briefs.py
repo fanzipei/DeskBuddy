@@ -1,13 +1,10 @@
 # Copyright 2026 fanzipei
 # SPDX-License-Identifier: Apache-2.0
-import asyncio
 import json
-from pathlib import Path
 import queue
 import tempfile
 import unittest
 from unittest.mock import Mock, MagicMock, patch
-from urllib.error import HTTPError
 
 from pc.app import App
 from pc.bridge import Bridge
@@ -15,7 +12,7 @@ from pc.core import Repository
 from pc.protocol import Protocol
 from pc.secrets import ApiKeyStore
 from pc.summarizer import ArticleParser, Summarizer, api_endpoint, config_signature, valid_brief
-from tests.test_mixed_news import hn, gdelt
+from tests.test_mixed_news import hn
 
 BRIEF = ("研究团队公布新的机器人控制方法，通过模拟训练提升复杂环境下的操作能力，"
          "并在多项实验中展示稳定表现。相关代码和评估结果已经公开，后续仍需在真实应用场景中检验其适用范围与长期可靠性。")
@@ -155,7 +152,7 @@ class SummaryTests(unittest.TestCase):
             kind, note = events.get_nowait()
             self.assertEqual((kind, note["text"]), ("open_note", "在PC显示"))
             app = App.__new__(App)
-            app.events, app.root, app.closed, app.last_command = events, Mock(), False, 10**30
+            app.events, app.root, app.closed = events, Mock(), False
             app.show_note = Mock()
             events.put((kind, note))
             app.poll()

@@ -72,7 +72,7 @@ def run(args, directory):
     from .migrate import import_calendar
 
     if not args.smoke_test:
-        set_taskbar_identity("DeskBuddy.Desktop")
+        set_taskbar_identity()
     app = QApplication([sys.argv[0]])
     app.setApplicationName("DeskBuddy")
     app.setQuitOnLastWindowClosed(False)
@@ -106,9 +106,9 @@ def run(args, directory):
         server = QLocalServer()
         if not server.listen(key):
             raise RuntimeError(server.errorString())
-        calendar = Controller(app, server, embedded=True, offline=args.smoke_test)
+        calendar = Controller(app, server, offline=args.smoke_test)
         if calendar.settings.autostart and not args.smoke_test:
-            set_autostart(True, ROOT, launcher="DeskBuddy.vbs", name="DeskBuddy")
+            set_autostart(True, ROOT)
         desktop = CalendarLink(calendar, directory, offline=args.smoke_test)
 
         def incoming():
@@ -127,7 +127,7 @@ def run(args, directory):
             desktop.events.put((action, None))
 
         if args.smoke_test:
-            assert calendar.pet.isVisible() and not calendar.tray.isVisible()
+            assert calendar.pet.isVisible() and calendar.desktop is desktop and calendar.panel.tabs.count() == 2
             def check_note_panel():
                 calendar.panel.write_note()
                 calendar.panel.note_edit.setPlainText("悬浮面板测试便签")
@@ -146,6 +146,7 @@ def main():
     for option in ("settings", "wechat", "input", "show", "quit", "smoke-test"):
         actions.add_argument("--" + option, action="store_true")
     actions.add_argument("--wechat-login", action="store_true", help="打开微信设置并获取登录二维码")
+    parser.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     log_dir = ROOT / "logs"
     log_dir.mkdir(exist_ok=True)

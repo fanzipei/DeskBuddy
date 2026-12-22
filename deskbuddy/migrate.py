@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 def import_calendar(source, target, touch_data):
     from calendar_pet.credentials import crypt
     from pc.secrets import ApiKeyStore
-    from pc.wechat import weixin_url, BASE
+    from calendar_pet.wechat import trusted_base, BASE
 
     if target.exists():
         return
@@ -38,7 +38,7 @@ def import_calendar(source, target, touch_data):
                 state = json.loads(previous)
                 if all(state.get(name) for name in ("bot_token", "bot_id", "owner")):
                     login = {"bot_token": state["bot_token"], "ilink_bot_id": state["bot_id"],
-                             "ilink_user_id": state["owner"], "baseurl": weixin_url(state.get("base_url") or BASE)}
+                             "ilink_user_id": state["owner"], "baseurl": trusted_base(state.get("base_url") or BASE)}
                     calendar_login.write_bytes(crypt(json.dumps(login).encode("utf-8")))
                     settings["wechat_enabled"] = bool(state.get("enabled"))
                     with closing(sqlite3.connect(stage / database.name)) as db, db:

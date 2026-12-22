@@ -1,28 +1,22 @@
 # Copyright 2026 fanzipei
 # SPDX-License-Identifier: Apache-2.0
 """A lightweight tray companion with on-demand native controls and popups."""
-import argparse
-import ctypes
-from ctypes import wintypes
-import json
 import logging
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
 import webbrowser
 
 import pystray
-from PIL import Image, ImageDraw
+from PIL import Image
 from deskbuddy.api_profiles import api_key_store, migrate_api_profiles, route_model
 
 from .bridge import Bridge
 from .core import Repository, MAX_NOTES, MAX_NEWS
 from .secrets import ApiKeyStore
-from .display import display_packet, FONT_SIZES
+from .display import display_packet
 from .ai import AiClient
 from .capture import RegionCapture
 from .news_network import PROXY_MODES,validate_proxy
@@ -38,43 +32,28 @@ DATA = ROOT / "data"
 LOG = logging.getLogger(__name__)
 
 
-def icon_image(connected=False, *, combined=False):
-    if combined:
-        with Image.open(ROOT / "assets/deskbuddy.png") as mascot:
-            return mascot.resize((64, 64), Image.Resampling.LANCZOS)
-    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((9, 8, 55, 53), 10, fill="#edf3ee", outline="#9caaa4", width=2)
-    draw.line((20, 23, 44, 23), fill="#637b70", width=3)
-    draw.line((20, 32, 41, 32), fill="#637b70", width=3)
-    draw.ellipse((43, 42, 60, 59), fill="#5bb990" if connected else "#9aa39f",
-                 outline="#202824", width=2)
-    return image
+def icon_image():
+    with Image.open(ROOT / "assets/deskbuddy.png") as mascot:
+        return mascot.resize((64, 64), Image.Resampling.LANCZOS)
 
 
 class App:
-    calendar = None
-
-    def __init__(self, initial_action=None, *, calendar=None, directory=DATA, offline=False):
+    def __init__(self, *, calendar, directory=DATA, offline=False):
         self.calendar = calendar
         self.repository = Repository(directory)
-        migrate_api_profiles(self.repository, calendar.settings if calendar else None)
+        migrate_api_profiles(self.repository, calendar.settings)
         self.api_keys = ApiKeyStore(directory)
         self.ai=AiClient(self.api_keys,directory)
         self.region_capture=None
-        self.events = calendar.events if calendar else queue.Queue()
+        self.events = calendar.events
         self.bridge = Bridge(self.repository, self.events)
-        if calendar:
-            relay_store = ApiKeyStore(directory, "deskbuddy-wechat-relay.dpapi")
-            self.wechat = WechatNotes(self.repository, self.events, self.bridge.wake,
-                                      store=relay_store, calendar_db=calendar.store_path)
-            self.wechat.set_calendar_enabled(calendar.settings.wechat_enabled and calendar.wechat_connected)
-        else:
-            self.wechat = WechatNotes(self.repository,self.events,self.bridge.wake)
+        relay_store = ApiKeyStore(directory, "deskbuddy-wechat-relay.dpapi")
+        self.wechat = WechatNotes(self.repository, self.events, self.bridge.wake,
+                                  store=relay_store, calendar_db=calendar.store_path)
+        self.wechat.set_calendar_enabled(calendar.settings.wechat_enabled and calendar.wechat_connected)
         self.connected = False
         self.touch_battery = None
         self.closed = False
-        self.last_command = time.time_ns()
         self.pending_settings = None
         self.pending_vision_check = False
         self.input_window = None
@@ -86,26 +65,21 @@ class App:
         self.root.withdraw()  # Never map a main window, including the first frame.
         self.root.report_callback_exception = lambda kind, value, trace: LOG.error(
             "UI callback failed", exc_info=(kind, value, trace))
-        self.root.title("DeskBuddy" if calendar else "桌面小伴侣后台")
-        if calendar:
-            self.root.iconbitmap(default=str(ROOT / "assets/deskbuddy.ico"))
-            self.sync_calendar_model()
+        self.root.title("DeskBuddy")
+        self.root.iconbitmap(default=str(ROOT / "assets/deskbuddy.ico"))
+        self.sync_calendar_model()
         self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96)
         ui.install_theme(self.root, self.px)
         self.hotkeys = Hotkeys(self.repository.snapshot()["config"], self.events)
         menu = [
-            pystray.MenuItem("设置…", lambda: self.events.put(("settings", None)), default=bool(calendar)),
+            pystray.MenuItem("记日程…", lambda: self.events.put(("calendar_input", None))),
+            pystray.MenuItem("查看日历", lambda: self.events.put(("calendar", None))),
+            pystray.MenuItem("新建便签…", lambda: self.events.put(("compose", None))),
+            pystray.MenuItem("设置…", lambda: self.events.put(("settings", None)), default=True),
             pystray.MenuItem("手机微信…", lambda: self.events.put(("wechat_login", None))),
             pystray.MenuItem("退出", lambda: self.events.put(("quit", None))),
         ]
-        if calendar:
-            menu[0:0] = [
-                pystray.MenuItem("记日程…", lambda: self.events.put(("calendar_input", None))),
-                pystray.MenuItem("查看日历", lambda: self.events.put(("calendar", None))),
-                pystray.MenuItem("新建便签…", lambda: self.events.put(("compose", None))),
-            ]
-        self.tray = pystray.Icon("DeskBuddy" if calendar else "DeskCompanion",
-                                 icon_image(combined=bool(calendar)), self.root.title(), pystray.Menu(*menu))
+        self.tray = pystray.Icon("DeskBuddy", icon_image(), self.root.title(), pystray.Menu(*menu))
         if not offline:
             self.tray.run_detached()
             self.hotkeys.start()
@@ -113,8 +87,6 @@ class App:
             self.wechat.start()
         self.update_tray()
         self.poll_timer = self.root.after(80, self.poll)
-        if initial_action:
-            self.root.after(200, {'settings':self.show_settings,'wechat_login':self.show_wechat_login}.get(initial_action,self.show_input))
 
     def px(self, value):
         return max(1, int(value*self.scale))
@@ -124,7 +96,7 @@ class App:
         state = "已连接" if self.connected else "等待设备"
         pending = len(snapshot["outbox"])
         detail = f"待发送 {pending} 条" if pending else f"便签 {len(snapshot['notes'])}/{snapshot['config']['note_limit']}"
-        title = f"DeskBuddy · 触屏{state} · {detail}" if self.calendar else f"桌面小伴侣 · {state} · {detail}"
+        title = f"DeskBuddy · 触屏{state} · {detail}"
         if self.error:
             title += " · " + self.error.replace("\n", " ")
         self.tray.title = title[:120]
@@ -139,7 +111,7 @@ class App:
     def build_input(self):
         window = tk.Toplevel(self.root)
         window.withdraw()
-        window.title("桌面小伴侣输入")
+        window.title("DeskBuddy · 输入便签")
         window.overrideredirect(True)
         window.attributes("-toolwindow", True)
         window.attributes("-topmost", True)
@@ -238,26 +210,6 @@ class App:
         self.calendar.request("panel_snapshot", (self.connected, len(snapshot["outbox"]), unread,
                                                 notes, self.touch_battery))
 
-    def show_wechat_login(self):
-        if self.calendar:
-            self.show_settings('wechat')
-            return
-        if self.wechat.state.get('source')=='calendar':
-            self.show_settings('tools');return
-        current=getattr(self,'wechat_login_window',None)
-        if current is not None and current.window.winfo_exists():
-            current.window.lift();return
-        from .wechat_ui import WechatLoginWindow
-        self.wechat_login_window=WechatLoginWindow(self)
-
-    def use_calendar_wechat(self):
-        try:
-            self.wechat.use_calendar()
-            window=getattr(self,'wechat_login_window',None)
-            if window is not None and window.window.winfo_exists():window.window.destroy()
-            if getattr(self,'settings_ui',None):self.settings_ui.refresh()
-        except Exception as exc:self.record_error(str(exc))
-
     def show_wechat_rejected(self):
         items=self.wechat.rejected()
         if not items:
@@ -301,8 +253,7 @@ class App:
         try:
             model_settings, api_keys = self.settings_ui.models.settings_values()
             settings.update(model_settings)
-            if self.calendar:
-                self.pending_calendar = self.settings_ui.calendar_preferences.values(settings)
+            self.pending_calendar = self.settings_ui.calendar_preferences.values(settings)
             settings["note_limit"] = int(settings["note_limit"])
             settings["news_limit"] = int(settings["news_limit"])
             settings["news_learning_threshold"] = int(settings["news_learning_threshold"])
@@ -327,10 +278,9 @@ class App:
                     if not self.repository.snapshot()["config"]["screenshot_enabled"]:
                         raise ValueError("请先在「模型」页验证截图识别所用接口的图片能力。")
                     self.pending_vision_check = True
-            if self.calendar:
-                from calendar_pet.native import CALENDAR_SHORTCUT, CALENDAR_SHORTCUT_FALLBACK
+            from calendar_pet.native import CALENDAR_SHORTCUT, CALENDAR_SHORTCUT_FALLBACK
 
-                shortcuts.extend((CALENDAR_SHORTCUT, CALENDAR_SHORTCUT_FALLBACK))
+            shortcuts.extend((CALENDAR_SHORTCUT, CALENDAR_SHORTCUT_FALLBACK))
             if len({parse_hotkey(key) for key in shortcuts})!=len(shortcuts):
                 raise ValueError("快捷键必须互不相同。")
             if not 1 <= settings["note_limit"] <= MAX_NOTES:
@@ -403,7 +353,7 @@ class App:
             self.note_window.destroy()
         window = tk.Toplevel(self.root)
         window.withdraw()
-        window.title("桌面小伴侣便签")
+        window.title("DeskBuddy · 便签")
         window.overrideredirect(True)
         window.attributes("-toolwindow", True)
         window.configure(bg="#1e1e1e")
@@ -445,11 +395,7 @@ class App:
             while True:
                 kind, value = self.events.get_nowait()
                 if kind == "quit":
-                    if self.calendar:
-                        self.calendar.request("quit")
-                    else:
-                        self.quit()
-                        return
+                    self.calendar.request("quit")
                 elif kind == "shutdown":
                     self.quit()
                     return
@@ -495,13 +441,9 @@ class App:
                 elif kind == "settings":
                     self.show_settings()
                 elif kind in ("wechat_login", "wechat_scan"):
-                    self.show_wechat_login()
-                    if kind == "wechat_scan" and self.calendar:
+                    self.show_settings("wechat")
+                    if kind == "wechat_scan":
                         self.settings_ui.calendar_preferences.start_login()
-                elif kind in ('wechat_qr','wechat_code_required','wechat_connected'):
-                    LOG.info('WeChat login progress: %s',kind)
-                    window=getattr(self,'wechat_login_window',None)
-                    if window is not None and window.window.winfo_exists():window.update(kind,value)
                 elif kind=='wechat_note':
                     self.update_tray()
                     LOG.info('WeChat text queued as a note')
@@ -527,25 +469,20 @@ class App:
                     self.record_error(value)
                 elif kind == "touch_battery":
                     self.touch_battery = value
-                    if self.calendar and self.connected:
+                    if self.connected:
                         self.publish_touch_panel()
                 elif kind == "connection":
-                    changed = self.connected != bool(value[0])
                     self.connected = bool(value[0])
                     if self.connected:
                         self.error = ""
                     else:
                         self.touch_battery = None
-                    if changed and not self.calendar:
-                        self.tray.icon = icon_image(self.connected)
                     self.update_tray()
-                    if self.calendar:
-                        self.publish_touch_panel()
+                    self.publish_touch_panel()
                 elif kind in ("delivered", "changed", "settings_synced", "brief_ready"):
                     self.error = ""
                     self.update_tray()
-                    if self.calendar:
-                        self.publish_touch_panel()
+                    self.publish_touch_panel()
                 elif kind == "open_url":
                     webbrowser.open(value)
                 elif kind == "open_note":
@@ -564,13 +501,10 @@ class App:
                         self.repository.configure(**settings)
                         if api_keys or any(old_config.get(k) != settings[k] for k in ("model_apis", "model_routes")):
                             self.bridge.refresh_news()
-                        if self.calendar:
-                            self.calendar.request("save", self.pending_calendar)
-                            self.pending_calendar = None
+                        self.calendar.request("save", self.pending_calendar)
+                        self.pending_calendar = None
                         self.bridge.settings_changed()
                         LOG.info("Settings saved")
-                        if not self.calendar:
-                            self.settings_done()
                         self.update_tray()
                     except Exception as exc:
                         self.hotkeys.reload(self.repository.snapshot()["config"])
@@ -581,28 +515,6 @@ class App:
                     self.settings_done(value)
                     self.record_error(value)
         except queue.Empty:
-            pass
-        if not self.calendar:
-            self.check_legacy_request()
-
-    def check_legacy_request(self):
-        request = DATA / "control.request"
-        try:
-            stamp = request.stat().st_mtime_ns
-            if stamp > self.last_command:
-                self.last_command = stamp
-                action = json.loads(request.read_text(encoding="utf-8")).get("action")
-                LOG.info("Tray action: %s", action)
-                if action == "settings":
-                    self.show_settings()
-                elif action == "compose":
-                    self.show_input()
-                elif action == "wechat_login":
-                    self.show_wechat_login()
-                elif action == "quit":
-                    self.quit()
-                    return
-        except (OSError, ValueError):
             pass
 
     def sync_calendar_model(self):
@@ -625,41 +537,7 @@ class App:
         self.root.mainloop()
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--settings", action="store_true", help="Open settings explicitly.")
-    parser.add_argument("--input", action="store_true", help="Open the tray input explicitly.")
-    parser.add_argument("--wechat", action="store_true", help="Connect phone WeChat with a QR code.")
-    args = parser.parse_args()
-    action = "wechat_login" if args.wechat else "settings" if args.settings else "compose" if args.input else None
-    DATA.mkdir(exist_ok=True)
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
-    kernel.CreateMutexW.restype = wintypes.HANDLE
-    handle = kernel.CreateMutexW(None, False, "Local\\DeskCompanion_44B176BE8446")
-    if ctypes.get_last_error() == 183:
-        if action:
-            (DATA / "control.request").write_text(json.dumps({"action": action}), encoding="utf-8")
-        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel.CloseHandle(handle)
-        return  # A normal second launch is silent as well.
-    (ROOT / "logs").mkdir(exist_ok=True)
-    handler = RotatingFileHandler(ROOT / "logs/pc-app.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
-    logging.basicConfig(level=logging.INFO, handlers=[handler], format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    try:
-        try:
-            from .windows import user32
-            user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-        except Exception:
-            pass
-        App(action).run()
-    except Exception:
-        LOG.exception("Application failed")  # No surprise error dialog.
-    finally:
-        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel.CloseHandle(handle)
-
-
 if __name__ == "__main__":
-    main()
+    # Legacy shortcuts must join the same DeskBuddy instance.
+    from deskbuddy.__main__ import main
+    raise SystemExit(main())

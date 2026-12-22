@@ -2,17 +2,19 @@
 
 ## PC 程序
 
-在 Windows 安装 Python 3.12–3.14，包含 Tk，执行 `setup-pc.ps1`，再运行 `启动小伴侣.bat`。依赖为 bleak、pystray 和 Pillow；模型请求使用标准库，不依赖特定厂商 SDK。
+按[安装与启动](../README.md#安装与启动)配置 Windows 开发环境。双击 `DeskBuddy.vbs` 或运行 `.\.venv\Scripts\python.exe -m deskbuddy`。
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py' -v
+.\.venv\Scripts\python.exe -m pip install pytest
+.\.venv\Scripts\python.exe -m pytest -q tests
+.\.venv\Scripts\python.exe -m deskbuddy --smoke-test
 ```
 
-这些单元测试不连接实体板卡、不访问新闻或大模型服务。`.github/workflows/pc-tests.yml` 在 Windows 上运行相同测试。
+冒烟测试使用临时数据，不连接实体设备。GitHub Actions 在 Windows 上分别测试 Rust 扩展和 Python 回退路径。
 
-`pc/core.py` 管理本地缓存及发送队列，`pc/bridge.py` 负责 BLE、新闻和简讯线程，`pc/news_network.py` 管理新闻代理。截图与 API 能力验证位于 `pc/ai.py`，独立取词进程位于 `pc/selection.py`。
+`deskbuddy/__main__.py` 负责单实例启动，`deskbuddy/desktop.py` 连接 Qt 桌面小人和 Tk 托盘、设置窗口。`calendar_pet/` 负责日程、日历屏和微信接收。`pc/` 负责触屏、便签和新闻，通过本机微信队列处理分配给它的消息。
 
-本地配置保存在 `data/state.json`；API 密钥以当前 Windows 用户的 DPAPI 加密保存在 `data/news-api-key.dpapi`。不要将这两个文件或完整 Flash 备份上传到仓库。删除 `.venv` 不会移除便签或密钥。
+本机数据位于 `data/`，包括日历数据库、触屏缓存及 Windows DPAPI 加密的接口密钥和微信凭据。不要提交该目录、运行日志或完整 Flash 备份。
 
 ## ESP-IDF 固件
 
@@ -64,6 +66,6 @@ $env:DESK_COMPANION_ADDRESS = 'AA:BB:CC:DD:EE:FF'
 
 ## Git 与发布
 
-GitHub 源码仓库为 https://github.com/fanzipei/desk-companion ，默认分支为 `main`。提交与推送前先检查 `git status`、暂存内容与忽略规则，确保未包含本机数据或凭证。
+GitHub 源码仓库为 [fanzipei/DeskBuddy](https://github.com/fanzipei/DeskBuddy)，默认分支为 `main`。提交前检查暂存内容与忽略规则，确保未包含本机数据或凭证。
 
 发布固件二进制时应保留 LICENSE、NOTICE 和适用第三方声明，并依据所包含组件的条款提供对应源码、构建脚本等材料。根目录 Apache-2.0 不替换第三方字体或依赖的授权，见 [许可说明](licensing.md)。

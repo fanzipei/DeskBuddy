@@ -147,11 +147,11 @@ def test_existing_touch_login_powers_the_single_calendar_poller_and_relay(tmp_pa
         "item_list": [{"type": 1, "text_item": {"text": "便签：合成测试"}}],
     }]})
     repository = Repository(touch)
-    client = Mock()
-    relay = WechatNotes(repository, queue.Queue(), Mock(), client=client, calendar_db=inbox.path)
-    relay.shared_step(dict(relay.state), relay.generation)
-    relay.shared_step(dict(relay.state), relay.generation)
-    client.updates.assert_not_called()
+    relay = WechatNotes(repository, queue.Queue(), Mock(), calendar_db=inbox.path)
+    relay.set_calendar_enabled(True)
+    relay.shared_step()
+    relay.shared_step()
+    assert not hasattr(relay, "client")
     assert "bot_token" not in relay.state
     assert repository.next_operation()["text"] == "合成测试"
     assert len(repository.snapshot()["outbox"]) == 1

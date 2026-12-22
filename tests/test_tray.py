@@ -1,6 +1,5 @@
 # Copyright 2026 fanzipei
 # SPDX-License-Identifier: Apache-2.0
-from pathlib import Path
 import queue
 import json
 import subprocess
@@ -79,7 +78,8 @@ class TrayInteractionTests(unittest.TestCase):
         self.app.closed = False
         self.app.error = ""
         self.app.pending_settings = None
-        self.app.last_command = 10**30
+        self.app.calendar = Mock()
+        self.app.touch_battery = None
         self.app.show_input = Mock()
         self.app.show_settings = Mock()
         self.app.input_window = Mock()
@@ -109,6 +109,14 @@ class TrayInteractionTests(unittest.TestCase):
         self.app.events.put(("news_updated", "HN 已刷新"))
         self.app.poll()
         self.assert_no_interface()
+
+        self.app.calendar.request.assert_called_once_with("panel_snapshot", (True, 0, 0, [], None))
+
+    def test_tray_quit_routes_through_calendar_controller(self):
+        self.app.events.put(("quit", None))
+        self.app.poll()
+        self.app.calendar.request.assert_called_once_with("quit")
+        self.app.root.destroy.assert_not_called()
 
     def test_only_compose_event_opens_the_input(self):
         self.app.events.put(("compose", None))

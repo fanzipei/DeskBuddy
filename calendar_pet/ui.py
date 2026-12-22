@@ -8,16 +8,13 @@ import re
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAbstractTextDocumentLayout, QTextDocument, QTextOption
 from PySide6.QtWidgets import QMessageBox, QStyledItemDelegate
-from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
-from PySide6.QtWidgets import (QApplication, QCalendarWidget, QCheckBox, QComboBox, QDialog, QFileDialog,
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton,
-    QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget, QTabWidget, QScrollArea)
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
+from PySide6.QtWidgets import QApplication, QCalendarWidget, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton, QTextEdit, QToolButton, QVBoxLayout, QWidget, QTabWidget
 
 from .core import now
-from .providers import PROVIDERS, LABELS, URL_FIELDS, MODEL_FIELDS, OPENAI_PROVIDERS
 
 STYLE = '''
 QWidget { color: #243f37; font-family: "Microsoft YaHei UI"; font-size: 13px; }
@@ -354,7 +351,6 @@ class CalendarPanel(QWidget):
     def __init__(self, controller):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.controller = controller
-        self.touch_enabled = getattr(controller, 'embedded', False)
         self.setWindowTitle('DeskBuddy · 月历')
         self.setObjectName('surface')
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -395,9 +391,8 @@ class CalendarPanel(QWidget):
         calendar_layout.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignRight)
         self.device_status = DeviceStatus(controller)
         calendar_layout.addWidget(self.device_status)
-        if self.touch_enabled:
-            self._build_touch_page()
-            self.tabs.currentChanged.connect(self.refresh_touch)
+        self._build_touch_page()
+        self.tabs.currentChanged.connect(self.refresh_touch)
 
     def enable_item_menu(self, view):
         view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -607,7 +602,7 @@ class CalendarPanel(QWidget):
         scroll.setValue(position)
 
     def editing_note(self):
-        return (self.touch_enabled and self.tabs.currentWidget() is self.touch_page
+        return (self.tabs.currentWidget() is self.touch_page
                 and self.note_edit.hasFocus())
 
     def today(self):
@@ -835,137 +830,3 @@ class Composer(QDialog):
         self.refresh_images()
         self.feedback.setText('新话题准备好了。告诉我接下来要记什么。')
         self.edit.setFocus()
-
-
-class SettingsDialog(QDialog):
-    def __init__(self, controller):
-        super().__init__()
-        self.controller = controller
-        self.setWindowTitle('日历搭子 · 设置')
-        self.setMinimumWidth(520)
-        self.resize(600, 650)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(8)
-        layout.addWidget(label('日历搭子的设置', 'heading'))
-        self.tabs = QTabWidget()
-        layout.addWidget(self.tabs, 1)
-        model_page = QWidget(); model_layout = QVBoxLayout(model_page)
-        self.tabs.addTab(model_page, '模型')
-        model_layout.addWidget(label('我的称呼（用于区分聊天中的主客）', 'eyebrow'))
-        self.user_name = QLineEdit(controller.settings.user_name)
-        model_layout.addWidget(self.user_name)
-        self.provider = QComboBox()
-        self.provider.addItems([LABELS[name] + '（本机）' for name in PROVIDERS])
-        model_layout.addWidget(label('本地模型源', 'eyebrow')); model_layout.addWidget(self.provider)
-        self.sources = {name: [getattr(controller.settings, URL_FIELDS[name]), getattr(controller.settings, MODEL_FIELDS[name])]
-                        for name in PROVIDERS}
-        self.active_provider = controller.settings.provider if controller.settings.provider in PROVIDERS else 'ollama'
-        self.provider.setCurrentIndex(PROVIDERS.index(self.active_provider))
-        model_layout.addWidget(label('本机接口地址', 'eyebrow'))
-        self.url = QLineEdit(self.sources[self.active_provider][0])
-        model_layout.addWidget(self.url)
-        model_layout.addWidget(label('理解文字和图片的模型', 'eyebrow'))
-        row = QHBoxLayout()
-        self.model = QComboBox()
-        self.model.setEditable(True)
-        self.model.addItem(self.sources[self.active_provider][1])
-        row.addWidget(self.model, 1)
-        self.refresh_button = button('检测模型', self.refresh)
-        row.addWidget(self.refresh_button)
-        model_layout.addLayout(row)
-        from .credentials import load
-        self.api_keys = {name: load(name).get('api_key', '') for name in OPENAI_PROVIDERS}
-        self.key_label = label('', 'eyebrow')
-        self.api_key = QLineEdit(self.api_keys.get(self.active_provider, ''))
-        self.api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        model_layout.addWidget(self.key_label); model_layout.addWidget(self.api_key)
-        self.update_key_field()
-        self.provider.currentIndexChanged.connect(self.change_provider)
-        self.info = label('先在对应服务加载模型。Strata 默认端口8080；启用认证时填写密钥。图片输入取决于所选模型和视觉功能。', 'muted')
-        self.info.setWordWrap(True)
-        model_layout.addWidget(self.info); model_layout.addStretch()
-
-        wechat_page = QWidget(); wx_layout = QVBoxLayout(wechat_page)
-        self.tabs.addTab(wechat_page, '微信')
-        help_text = label('用手机微信扫码连接后，给日历机器人发指令即可新增、删除或改期。只接受扫码账号的私聊；图片和长文先回复文字草稿，确认后保存。', 'muted')
-        help_text.setWordWrap(True); wx_layout.addWidget(help_text)
-        self.wechat_status = label(getattr(controller, 'wechat_status', '尚未登录微信'), 'feedback')
-        self.wechat_status.setWordWrap(True); wx_layout.addWidget(self.wechat_status)
-        self.wechat_qr = QLabel(); self.wechat_qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.wechat_qr.setMinimumHeight(230); wx_layout.addWidget(self.wechat_qr)
-        self.wechat_login_button = button('微信扫码连接', lambda: controller.start_wechat_login(self))
-        wx_layout.addWidget(self.wechat_login_button)
-        self.verify_code = QLineEdit(); self.verify_code.setPlaceholderText('微信要求验证码时在这里填写')
-        self.verify_button = button('提交验证码', lambda: controller.submit_wechat_code(self.verify_code.text()))
-        wx_layout.addWidget(self.verify_code); wx_layout.addWidget(self.verify_button)
-        self.verify_code.hide(); self.verify_button.hide()
-        self.wechat_enabled = QCheckBox('接收并回复我的微信日程指令')
-        self.wechat_enabled.setChecked(controller.settings.wechat_enabled); wx_layout.addWidget(self.wechat_enabled)
-        wx_layout.addWidget(button('断开微信并清除本机登录', controller.logout_wechat, 'plain'))
-        example = label('例如：\n明天下午3点开产品会\n把产品会延后2小时\n删除11月2日的产品会\n\n可发送“确认加入”“新话题”“查看日程”。', 'muted')
-        example.setWordWrap(True); wx_layout.addWidget(example); wx_layout.addStretch()
-
-        device_page = QWidget(); device_layout = QVBoxLayout(device_page)
-        device_scroll = QScrollArea(); device_scroll.setWidgetResizable(True); device_scroll.setWidget(device_page)
-        self.tabs.addTab(device_scroll, '设备与桌面')
-        self.ble = QCheckBox('通过蓝牙自动连接并同步日历屏')
-        self.ble.setChecked(controller.settings.ble_enabled)
-        device_layout.addWidget(self.ble)
-        device_layout.addWidget(label('日历屏显示方向', 'eyebrow'))
-        self.rotation = QComboBox()
-        self.rotation.addItems(['竖屏 · 0°', '横屏 · 顺时针 90°', '竖屏 · 180°', '横屏 · 逆时针 90°'])
-        self.rotation.setCurrentIndex(controller.settings.rotation)
-        device_layout.addWidget(self.rotation)
-        device_layout.addWidget(label('日历主题（桌面与日历屏）', 'eyebrow'))
-        self.theme = QComboBox()
-        self.theme.addItems(['浅色 · 白底深字', '深色 · 黑底浅字'])
-        self.theme.setCurrentIndex(1 if controller.settings.theme == 'dark' else 0)
-        device_layout.addWidget(self.theme)
-        self.address = label('已绑定设备：' + (controller.settings.ble_address or '首次连接后自动绑定'), 'muted')
-        device_layout.addWidget(self.address)
-        device_layout.addWidget(button('重新寻找日历屏', self.forget, 'plain'))
-        self.startup = QCheckBox('登录 Windows 后自动启动')
-        self.startup.setChecked(controller.settings.autostart)
-        device_layout.addWidget(self.startup)
-        self.status = label(controller.ble_status, 'muted')
-        self.status.setWordWrap(True)
-        device_layout.addWidget(self.status); device_layout.addStretch()
-        row = QHBoxLayout()
-        row.addWidget(button('导出日历 .ics', controller.export_ics))
-        row.addStretch()
-        row.addWidget(button('保存设置', self.save, 'primary'))
-        layout.addLayout(row)
-
-    def refresh(self):
-        self.refresh_button.setEnabled(False)
-        self.provider.setEnabled(False)
-        self.info.setText('正在检测本机模型源…')
-        self.controller.detect_models(self)
-
-    def capture_model_source(self):
-        self.sources[self.active_provider] = [self.url.text().strip(), self.model.currentText().strip()]
-        if self.active_provider in OPENAI_PROVIDERS:
-            self.api_keys[self.active_provider] = self.api_key.text().strip()
-
-    def update_key_field(self):
-        visible = self.active_provider in OPENAI_PROVIDERS
-        self.key_label.setText(LABELS[self.active_provider] + ' API 密钥（本机加密保存）')
-        self.api_key.setPlaceholderText('可选；Strata 启用API认证时填写' if self.active_provider == 'strata' else '从 Unsloth Studio 的 API 密钥设置复制到这里')
-        self.key_label.setVisible(visible); self.api_key.setVisible(visible)
-
-    def change_provider(self, index):
-        self.capture_model_source()
-        self.active_provider = PROVIDERS[index]
-        self.url.setText(self.sources[self.active_provider][0])
-        self.model.clear(); self.model.addItem(self.sources[self.active_provider][1])
-        self.api_key.setText(self.api_keys.get(self.active_provider, ''))
-        self.update_key_field()
-
-    def forget(self):
-        self.controller.settings.ble_address = ''
-        self.controller.settings.save()
-        self.address.setText('已清除绑定，稍后自动重新搜索。')
-
-    def save(self):
-        self.controller.save_settings(self)

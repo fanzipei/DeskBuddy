@@ -11,7 +11,7 @@ from .secrets import _transform
 class CalendarInbox:
     def __init__(self, path):
         self.path=Path(path).resolve()
-        if not self.path.is_file():raise ValueError('未找到日历共享队列，请先启动桌面日历。')
+        if not self.path.is_file():raise ValueError('未找到 DeskBuddy 微信队列。')
 
     @contextmanager
     def connect(self):
@@ -24,7 +24,7 @@ class CalendarInbox:
     def inspect(self):
         with self.connect() as db:
             columns={row[1] for row in db.execute('PRAGMA table_info(wechat_jobs)')}
-            if 'route' not in columns:raise ValueError('日历尚未启用微信分发，请更新并重新启动日历。')
+            if 'route' not in columns:raise ValueError('微信队列版本过旧，请更新并重启 DeskBuddy。')
             meta=dict(db.execute("SELECT key,value FROM wechat_meta WHERE key IN ('router/version','router/account','router/owner')"))
         if meta.get('router/version')!='1':raise ValueError('日历微信分发版本暂不兼容。')
         return meta

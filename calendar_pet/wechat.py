@@ -35,10 +35,17 @@ def trusted_url(url):
     return url.rstrip('/')
 
 
+def trusted_base(url):
+    parsed = urlparse(url)
+    if parsed.path not in ('', '/') or parsed.params or parsed.query or parsed.fragment:
+        raise ValueError('微信返回了无效的服务地址。')
+    return trusted_url(url)
+
+
 class ILink:
     def __init__(self, login=None):
         self.login = login or {}
-        self.base = trusted_url(self.login.get('baseurl') or BASE)
+        self.base = trusted_base(self.login.get('baseurl') or BASE)
 
     def headers(self, authenticated=True):
         headers = {'Content-Type': 'application/json', 'iLink-App-Id': 'bot',
@@ -79,9 +86,6 @@ class ILink:
         query = {'qrcode': value}
         if verify: query['verify_code'] = verify
         return self.call('/ilink/bot/get_qrcode_status?' + urlencode(query), get=True)
-
-    def updates(self, cursor):
-        return self.call('/ilink/bot/getupdates', {'get_updates_buf': cursor}, timeout=40)
 
     async def poll_updates(self, cursor, interrupted):
         # Tencent holds an empty poll for about 35 seconds. Keep it alive while
@@ -165,7 +169,7 @@ class LoginWorker(QThread):
                     required = ('bot_token', 'ilink_bot_id', 'ilink_user_id')
                     if not all(result.get(key) for key in required):
                         raise ValueError('微信没有返回完整登录信息，请重新扫码。')
-                    result['baseurl'] = trusted_url(result.get('baseurl') or BASE)
+                    result['baseurl'] = trusted_base(result.get('baseurl') or BASE)
                     result['login_since_ms'] = int(time.time() * 1000)
                     self.verified.emit({key: result[key] for key in (*required, 'baseurl', 'login_since_ms')})
                     return
@@ -176,7 +180,7 @@ class LoginWorker(QThread):
                 if state == 'scaned': self.status.emit('已扫码，请在手机微信中确认。')
                 if state == 'scaned_but_redirect' and result.get('redirect_host'):
                     host = result['redirect_host']
-                    api.base = trusted_url(host if '://' in host else 'https://' + host)
+                    api.base = trusted_base(host if '://' in host else 'https://' + host)
                 self.msleep(800)
             self.status.emit('扫码已取消或等待超时，可以重新连接。')
         except Exception as error:

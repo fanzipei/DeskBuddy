@@ -47,8 +47,8 @@ class ReminderRemovalTests(unittest.TestCase):
 
     def test_stale_reminder_events_do_not_open_a_window(self):
         app=object.__new__(App);app.events=queue.Queue();app.events.put(('reminder',None))
-        app.closed=True;app.root=Mock();app.last_command=10**30
-        with patch('pc.app.DATA',Path(tempfile.gettempdir())):app.poll()
+        app.closed=True;app.root=Mock()
+        app.poll()
         app.root.assert_not_called()
 
 

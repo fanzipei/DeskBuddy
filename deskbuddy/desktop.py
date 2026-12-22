@@ -109,7 +109,7 @@ class CalendarLink:
         current = calendar.settings
         candidate = replace(current, **values)
         if not self.offline and current.autostart != candidate.autostart:
-            set_autostart(candidate.autostart, ROOT, launcher="DeskBuddy.vbs", name="DeskBuddy")
+            set_autostart(candidate.autostart, ROOT)
         candidate.save()
         theme_changed = candidate.theme != current.theme
         for name, value in values.items():
@@ -177,7 +177,7 @@ class CalendarLink:
                 assert config["llm_model"] == "shared-test-model"
                 assert len(config["model_apis"]) == 2
                 assert desktop.repository.next_operation()["text"] == "悬浮面板测试便签"
-                desktop.show_wechat_login()
+                desktop.show_settings("wechat")
                 assert desktop.settings_ui.selected == "wechat"
                 assert desktop.settings_window is window
                 preferences = desktop.settings_ui.calendar_preferences

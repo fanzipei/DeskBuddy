@@ -7,25 +7,24 @@ import os
 from pathlib import Path
 import logging
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QProcess, QBuffer, QIODevice, QObject, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QPen
+from PySide6.QtCore import QAbstractNativeEventFilter, QProcess, QBuffer, QIODevice, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 
-APP_USER_MODEL_ID = 'CalendarPet.Desktop'
 CALENDAR_SHORTCUT = 'Ctrl+Alt+P'
 CALENDAR_SHORTCUT_FALLBACK = 'Ctrl+Alt+Shift+P'
 
 
-def set_taskbar_identity(app_id=APP_USER_MODEL_ID):
-    """Keep calendar windows grouped with the installed calendar shortcut."""
+def set_taskbar_identity():
+    """Group all windows with the installed DeskBuddy shortcut."""
     if sys.platform == 'win32':
         set_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
         set_id.argtypes = [wintypes.LPCWSTR]
         set_id.restype = ctypes.HRESULT
-        result = set_id(app_id)
+        result = set_id('DeskBuddy.Desktop')
         if result < 0:
-            raise OSError(result, 'Unable to set calendar taskbar identity')
+            raise OSError(result, 'Unable to set DeskBuddy taskbar identity')
 
 
 class Hotkey(QAbstractNativeEventFilter):
@@ -129,14 +128,14 @@ class Hotkey(QAbstractNativeEventFilter):
             QApplication.instance().removeNativeEventFilter(self)
 
 
-def set_autostart(enabled, root, launcher='启动日历.vbs', *, name='CalendarPet'):
+def set_autostart(enabled, root):
     import winreg
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Run') as key:
         if enabled:
-            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, f'wscript.exe "{root / launcher}"')
+            winreg.SetValueEx(key, 'DeskBuddy', 0, winreg.REG_SZ, f'wscript.exe "{root / "DeskBuddy.vbs"}"')
         else:
             try:
-                winreg.DeleteValue(key, name)
+                winreg.DeleteValue(key, 'DeskBuddy')
             except FileNotFoundError:
                 pass
 

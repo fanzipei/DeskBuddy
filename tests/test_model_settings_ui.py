@@ -1,4 +1,5 @@
 """Use real Tk settings fields and DPAPI in a temporary Windows profile."""
+import queue
 import sys
 from unittest.mock import Mock
 
@@ -23,7 +24,18 @@ def desktop(tmp_path, monkeypatch):
         "img": api_profile("图片", "https://image.example.test/v1", "vision", "a"*32),
     }, model_routes={"screenshot": "img"}, screenshot_enabled=True)
     monkeypatch.setattr(AiClient, "models", lambda *_: ("text", "vision"))
-    app = App(directory=tmp_path, offline=True)
+    from calendar_pet.core import Settings
+
+    calendar = Mock(settings=Settings(), events=queue.Queue(), store_path=tmp_path / "calendar.sqlite3",
+                    wechat_connected=False, calendar_linked=False, ble_status="", wechat_status="",
+                    wechat_qr_content="", logging_in=False, wechat_verify_needed=False, calendar_shortcut="")
+
+    def request(command, value=None):
+        if command == "save":
+            calendar.events.put(("calendar_saved", calendar.settings.theme))
+
+    calendar.request.side_effect = request
+    app = App(calendar=calendar, directory=tmp_path, offline=True)
     app.background_ai = Mock()
     app.show_settings("api")
     try:
