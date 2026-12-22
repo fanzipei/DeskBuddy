@@ -2,13 +2,43 @@
 # SPDX-License-Identifier: Apache-2.0
 """User-dragged screen region capture; the full desktop stays in memory only."""
 import ctypes
-import tkinter as tk
 from PIL import ImageGrab
 from .windows import user32
 
 
+class NativeCapture:
+    """Use a single physical-pixel snapshot for both desktop entry points."""
+    def __init__(self, schedule, finished):
+        from deskbuddy.backend import native
+
+        self.finished = finished
+        self.schedule = schedule
+        left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+        self.image = ImageGrab.grab(all_screens=True)
+        self.window = native.RegionSelector(left, top, *self.image.size, self.image.tobytes("raw", "BGRX"))
+        schedule(25, self.poll)
+
+    def poll(self):
+        if self.window is None:
+            return
+        if not self.window.done():
+            self.schedule(25, self.poll)
+            return
+        rect = self.window.selection()
+        image = self.image.crop(rect) if rect else None
+        self.close()
+        self.finished(image)
+
+    def close(self):
+        if self.window is not None:
+            self.window.close()
+            self.window = None
+            self.image = None
+
+
 class RegionCapture:
     def __init__(self, root, on_image, on_close):
+        import tkinter as tk
         self.on_image,self.on_close=on_image,on_close
         self.left,self.top=user32.GetSystemMetrics(76),user32.GetSystemMetrics(77)
         self.width,self.height=user32.GetSystemMetrics(78),user32.GetSystemMetrics(79)

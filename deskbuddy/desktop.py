@@ -1,4 +1,4 @@
-"""Thread boundary between the Win32 Tk settings and Qt calendar windows."""
+"""Thread boundary between the Win32 settings and Qt calendar windows."""
 from dataclasses import replace
 import gc
 import logging
@@ -28,7 +28,7 @@ class CalendarLink:
         self.timer = QTimer(calendar)
         self.timer.timeout.connect(self.poll)
         self.timer.start(80)
-        self.thread = Thread(target=self.run_tk, args=(directory,), name="deskbuddy-settings")
+        self.thread = Thread(target=self.run_settings, args=(directory,), name="deskbuddy-settings")
         self.thread.start()
 
     def publish(self, calendar):
@@ -118,14 +118,14 @@ class CalendarLink:
             apply_theme(calendar.app, current.theme)
         calendar.sync(True)
 
-    def run_tk(self, directory):
+    def run_settings(self, directory):
         try:
             self.toplevel(directory)
         except Exception:
             LOG.exception("Settings thread failed")
             self.request("failure")
         finally:
-            # Collect Tcl objects on their owning thread.
+            # Release native and fallback widgets on their owning thread.
             gc.collect()
 
     def toplevel(self, directory):
@@ -189,11 +189,18 @@ class CalendarLink:
                 with patch.object(preferences, "calendar", login):
                     preferences.refresh()
                     desktop.root.update_idletasks()
-                    assert preferences.qr.winfo_ismapped() and preferences.qr.image.width() > 100
-                    assert preferences.qr.winfo_y() < preferences.wechat_actions.winfo_y()
+                    if hasattr(preferences, "qr_side"):
+                        assert preferences.qr_side >= 29 and window.control.bounds("login")[4]
+                        with_qr = window.control.bounds("login")[1]
+                    else:
+                        assert preferences.qr.winfo_ismapped() and preferences.qr.image.width() > 100
+                        assert preferences.qr.winfo_y() < preferences.wechat_actions.winfo_y()
                     login.wechat_qr_content = ""
                     preferences.refresh()
-                    assert not preferences.qr.winfo_ismapped() and preferences.qr.image is None
+                    if hasattr(preferences, "qr_side"):
+                        assert not preferences.qr_side and window.control.bounds("login")[1] < with_qr
+                    else:
+                        assert not preferences.qr.winfo_ismapped() and preferences.qr.image is None
                     login.wechat_qr_content = "https://example.test/new"
                     preferences.refresh()
                     assert preferences.qr_content == login.wechat_qr_content
@@ -202,7 +209,10 @@ class CalendarLink:
                     previous_view = desktop.settings_ui
                     previous_view.close()
                     assert desktop.settings_window is None
-                    assert not previous_view.traces
+                    if hasattr(previous_view, "control"):
+                        assert not previous_view.control.handle
+                    else:
+                        assert not previous_view.traces
                     desktop.show_settings("api")
             except Exception:
                 LOG.exception("Settings smoke test failed")
@@ -217,6 +227,9 @@ class CalendarLink:
                 assert isinstance(desktop.shell, native.DesktopShell)
             desktop.show_settings("screen")
             window = desktop.settings_window
+            if hasattr(native, "SettingsWindow"):
+                assert isinstance(window.control, native.SettingsWindow)
+                assert isinstance(desktop.root, native.DesktopLoop) and desktop.legacy_root is None
             assert desktop.settings_ui.selected == "screen"
             assert self.settings.provider == "myllm"
             desktop.settings_ui.select_device("触屏")

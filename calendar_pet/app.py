@@ -6,7 +6,8 @@ import json
 import logging
 
 from PySide6.QtCore import QObject, QPoint, QThread, QTimer, Signal
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QCursor, QImage
+from deskbuddy.backend import native
 from PySide6.QtWidgets import QApplication, QMenu
 
 from .ble import BleWorker
@@ -275,6 +276,13 @@ class Controller(QObject):
         QTimer.singleShot(250, self.start_capture)
 
     def start_capture(self):
+        if hasattr(native, "RegionSelector"):
+            from pc.capture import NativeCapture
+            try:
+                self.overlays.append(NativeCapture(QTimer.singleShot, self.native_capture_done))
+                return
+            except (ValueError, OSError):
+                logging.exception("Native region selection unavailable, using Qt")
         screenshots = [(screen, screen.grabWindow(0)) for screen in self.app.screens()]
         for screen, pixmap in screenshots:
             if pixmap.isNull():
@@ -291,11 +299,19 @@ class Controller(QObject):
             self.capture_cancelled()
             self.composer.set_feedback('无法截取屏幕，请试试粘贴图片或选择图片文件。')
 
+    def native_capture_done(self, image):
+        if image is None:
+            self.capture_cancelled()
+        else:
+            data = image.tobytes("raw", "RGB")
+            self.capture_done(QImage(data, *image.size, image.width * 3, QImage.Format.Format_RGB888).copy())
+
     def close_overlays(self):
         overlays, self.overlays = self.overlays, []
         for overlay in overlays:
             overlay.close()
-            overlay.deleteLater()
+            if isinstance(overlay, QObject):
+                overlay.deleteLater()
         self.pet.show()
 
     def capture_done(self, image):
@@ -616,6 +632,8 @@ class Controller(QObject):
         if self.editor_dialog:
             self.editor_dialog.close()
         self.composer.close()
+        if self.overlays:
+            self.close_overlays()
         self.panel.close()
         self.pet.close()
         self.store.db.close()

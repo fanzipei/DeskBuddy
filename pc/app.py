@@ -12,7 +12,6 @@ from pathlib import Path
 import queue
 import threading
 import time
-import tkinter as tk
 import webbrowser
 
 from deskbuddy.backend import native
@@ -25,13 +24,11 @@ from .core import Repository, MAX_NOTES, MAX_NEWS
 from .secrets import ApiKeyStore
 from .display import display_packet
 from .ai import AiClient
-from .capture import RegionCapture
+from .capture import NativeCapture, RegionCapture
 from .news_network import PROXY_MODES,validate_proxy
 from .news_recommender import news_status_text
 from .news_model_config import validate_routes as validate_news_model
-from .settings_ui import SettingsWindow
 from .wechat import WechatNotes
-from . import ui
 from .windows import Hotkeys, parse_hotkey, voice_typing, place_by_tray, ime_composing
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +43,8 @@ def icon_image():
 
 class App:
     shell = None
+    legacy_root = None
+    region_capture = None
 
     def __init__(self, *, calendar, directory=DATA, offline=False):
         self.calendar = calendar
@@ -53,7 +52,6 @@ class App:
         migrate_api_profiles(self.repository, calendar.settings)
         self.api_keys = ApiKeyStore(directory)
         self.ai=AiClient(self.api_keys,directory)
-        self.region_capture=None
         self.events = calendar.events
         self.bridge = Bridge(self.repository, self.events)
         relay_store = ApiKeyStore(directory, "deskbuddy-wechat-relay.dpapi")
@@ -70,15 +68,13 @@ class App:
         self.note_window = None
         self.error = ""
         self.voice_guard = 0
-        self.root = tk.Tk()
-        self.root.withdraw()  # Never map a main window, including the first frame.
-        self.root.report_callback_exception = lambda kind, value, trace: LOG.error(
-            "UI callback failed", exc_info=(kind, value, trace))
-        self.root.title("DeskBuddy")
-        self.root.iconbitmap(default=str(ROOT / "assets/deskbuddy.ico"))
+        if hasattr(native, "DesktopLoop"):
+            self.root = native.DesktopLoop()
+            self.scale = self.root.scale
+            LOG.info("Settings event loop: Rust/Win32")
+        else:
+            self.root = self.tk_root()
         self.sync_calendar_model()
-        self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96)
-        ui.install_theme(self.root, self.px)
         self.offline = offline
         self.setup_desktop()
         if not offline:
@@ -86,6 +82,22 @@ class App:
             self.wechat.start()
         self.update_tray()
         self.poll_timer = self.root.after(80, self.poll)
+
+    def tk_root(self):
+        if self.legacy_root is not None:
+            return self.legacy_root
+        import tkinter as tk
+        from . import ui
+
+        root = self.legacy_root = tk.Tk()
+        root.withdraw()
+        root.report_callback_exception = lambda kind, value, trace: LOG.error(
+            "UI callback failed", exc_info=(kind, value, trace))
+        root.title("DeskBuddy")
+        root.iconbitmap(default=str(ROOT / "assets/deskbuddy.ico"))
+        self.scale = max(1.0, root.winfo_fpixels("1i") / 96)
+        ui.install_theme(root, self.px)
+        return root
 
     def setup_desktop(self):
         config = self.repository.snapshot()["config"]
@@ -106,6 +118,7 @@ class App:
                 LOG.info("Tray, shortcuts and note windows: Rust/Win32")
                 return
 
+        self.root = self.tk_root()
         import pystray
         self.hotkeys = Hotkeys(self.repository.snapshot()["config"], self.events)
         menu = [
@@ -182,6 +195,7 @@ class App:
             self.input_hint.configure(text=self.error[:48], fg="#e3a4a1")
 
     def build_input(self):
+        import tkinter as tk
         window = tk.Toplevel(self.root)
         window.withdraw()
         window.title("DeskBuddy · 输入便签")
@@ -245,6 +259,7 @@ class App:
         return "break"
 
     def dismiss_unfocused(self):
+        import tkinter as tk
         if not self.input_window or not self.input_window.winfo_viewable():
             return
         if time.monotonic() < self.voice_guard:
@@ -317,10 +332,19 @@ class App:
         if self.settings_window and self.settings_window.winfo_exists():
             if page:
                 self.settings_ui.show_page(page)
-            self.settings_window.deiconify()
-            self.settings_window.lift()
+            self.settings_ui.present()
             return
-        self.settings_ui = SettingsWindow(self)
+        if hasattr(native, "SettingsWindow"):
+            from .native_settings import NativeSettings
+            try:
+                self.settings_ui = NativeSettings(self)
+            except OSError:
+                LOG.exception("Native settings unavailable, using Tk")
+                from .settings_ui import SettingsWindow
+                self.settings_ui = SettingsWindow(self)
+        else:
+            from .settings_ui import SettingsWindow
+            self.settings_ui = SettingsWindow(self)
         if page:
             self.settings_ui.show_page(page)
 
@@ -418,7 +442,15 @@ class App:
         if self.region_capture:
             return
         self.hide_input()
+        def finished(image):
+            self.region_capture = None
+            if image is not None:
+                self.background_ai("screenshot_note", lambda: self.ai.screenshot_note(config, image))
+
         try:
+            if hasattr(native, "RegionSelector"):
+                self.region_capture = NativeCapture(self.root.after, finished)
+                return
             self.region_capture=RegionCapture(self.root,
                 lambda image:self.background_ai("screenshot_note",lambda:self.ai.screenshot_note(config,image)),
                 lambda:setattr(self,"region_capture",None))
@@ -432,6 +464,7 @@ class App:
         self.hide_input()
         if self.note_window and self.note_window.winfo_exists():
             self.note_window.destroy()
+        import tkinter as tk
         window = tk.Toplevel(self.root)
         window.withdraw()
         window.title("DeskBuddy · 便签")
@@ -460,6 +493,8 @@ class App:
 
     def poll(self):
         try:
+            if self.legacy_root is not None and self.legacy_root is not self.root:
+                self.legacy_root.update()
             self.process_events()
         finally:
             if not self.closed:
@@ -468,6 +503,9 @@ class App:
     def process_events(self):
         if self.shell:
             self.handle_shell_events()
+        # Drain field changes before applying background model-list replies.
+        if hasattr(getattr(self, "settings_ui", None), "dispatch"):
+            self.settings_ui.dispatch()
         if getattr(self,"settings_window",None) and self.settings_window.winfo_exists() and time.monotonic() >= getattr(self,"news_status_checked_at",0):
             if getattr(self,"settings_ui",None):
                 self.settings_ui.refresh()
@@ -616,6 +654,10 @@ class App:
         settings_ui = getattr(self, "settings_ui", None)
         if settings_ui:
             settings_ui.close()
+        if self.region_capture:
+            self.region_capture.close()
+        if self.legacy_root is not None and self.legacy_root is not self.root:
+            self.legacy_root.destroy()
         self.root.destroy()
 
     def run(self):

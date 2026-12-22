@@ -31,11 +31,11 @@ class SettingsWindow:
         self.navigation = PAGES
         self.theme = app.calendar.settings.theme
         ui.use_deskbuddy_palette(app.calendar.settings.theme)
-        ui.install_theme(app.root, self.px)
+        ui.install_theme(app.tk_root(), self.px)
         self.pages, self.nav, self.fields = {}, {}, {}
         self.traces = []
         self.selected = "overview"
-        self.window = tk.Toplevel(app.root)
+        self.window = tk.Toplevel(app.tk_root())
         self.window.withdraw()
         self.window.title("DeskBuddy 设置")
         self.window.configure(bg=ui.BG)
@@ -68,6 +68,10 @@ class SettingsWindow:
         self.window.deiconify()
         self.window.lift()
         self.window.focus_force()
+
+    def present(self):
+        self.window.deiconify()
+        self.window.lift()
 
     def watch(self, key, callback):
         variable = self.app.settings[key]

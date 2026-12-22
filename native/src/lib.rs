@@ -4,6 +4,8 @@ mod article;
 mod credentials;
 mod dates;
 #[cfg(windows)]
+mod desktop_loop;
+#[cfg(windows)]
 mod forms;
 mod headlines;
 mod ics;
@@ -18,7 +20,11 @@ mod panel;
 mod pet;
 mod recommend;
 mod recurrence;
+#[cfg(windows)]
+mod region;
 mod schedule;
+#[cfg(windows)]
+mod settings;
 #[cfg(windows)]
 mod shell;
 mod storage;
@@ -62,6 +68,9 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_class::<pet::Mascot>()?;
         module.add_class::<panel::HoverPanel>()?;
         module.add_class::<forms::CalendarForm>()?;
+        module.add_class::<settings::SettingsWindow>()?;
+        module.add_class::<desktop_loop::DesktopLoop>()?;
+        module.add_class::<region::RegionSelector>()?;
         module.add_function(wrap_pyfunction!(mascot::mascot_pixels, module)?)?;
         module.add_function(wrap_pyfunction!(shell::parse_hotkey, module)?)?;
         module.add_function(wrap_pyfunction!(shell::popup_position, module)?)?;
@@ -74,6 +83,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(ics::export_ics, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::agenda_rows, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::device_snapshot, module)?)?;
-    module.add("API_VERSION", 5)?;
+    module.add("API_VERSION", 6)?;
     Ok(())
 }

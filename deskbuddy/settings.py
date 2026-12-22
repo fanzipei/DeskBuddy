@@ -1,13 +1,7 @@
 """Calendar and WeChat pages for the shared DeskBuddy settings window."""
-import tkinter as tk
 import logging
-from tkinter import filedialog, messagebox, ttk
-
-from PIL import ImageTk
-import qrcode
 
 from .api_profiles import route_model
-from pc import ui
 
 ROTATIONS = ("竖屏 0°", "横屏 90°", "竖屏 180°", "横屏 270°")
 THEMES = {"浅色": "light", "深色": "dark"}
@@ -22,6 +16,8 @@ class CalendarPreferences:
         self._wechat_page()
 
     def _calendar_page(self, settings):
+        import tkinter as tk
+        from pc import ui
         section = self.view.section("general", "桌面")
         self.view.check(section, "calendar_autostart", "登录 Windows 后启动 DeskBuddy")
         self.view.field(section, "calendar_theme", "DeskBuddy 主题", values=tuple(THEMES))
@@ -60,12 +56,16 @@ class CalendarPreferences:
         self.calendar.request("forget")
 
     def export(self):
+        from tkinter import filedialog
         name = filedialog.asksaveasfilename(parent=self.view.window, initialfile="DeskBuddy.ics",
                                            defaultextension=".ics", filetypes=[("日历", "*.ics")])
         if name:
             self.calendar.request("export", name)
 
     def _wechat_page(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from pc import ui
         section = self.view.section("wechat", "ClawBot", "发“帮我记下…”存便签、“查看日程”查日历，或“未读新闻发给我”取新闻。")
         self.wechat_status = ui.label(section, color=ui.MUTED, wraplength=self.view.px(555))
         self.wechat_status.pack(anchor="w")
@@ -97,10 +97,14 @@ class CalendarPreferences:
         self.calendar.request("wechat_toggle")
 
     def disconnect(self):
+        from tkinter import messagebox
         if messagebox.askyesno("解除微信绑定", "清除这台电脑上的微信登录？之后可以重新扫码连接。", parent=self.view.window):
             self.calendar.request("wechat_disconnect")
 
     def refresh(self):
+        import tkinter as tk
+        from PIL import ImageTk
+        import qrcode
         calendar = self.calendar
         address = calendar.settings.ble_address or "自动发现"
         self.connection.configure(text=f"{calendar.ble_status} · {address}")

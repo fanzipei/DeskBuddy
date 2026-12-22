@@ -1,4 +1,4 @@
-"""Use real Tk settings fields and DPAPI in a temporary Windows profile."""
+"""Use real settings fields and DPAPI in a temporary Windows profile."""
 import queue
 import sys
 from unittest.mock import Mock
@@ -54,7 +54,7 @@ def test_change_only_url_without_retyping_or_listing(desktop, monkeypatch):
     from deskbuddy.api_profiles import route_model
     from pc.core import Repository
     ask = Mock(return_value=True)
-    monkeypatch.setattr("pc.model_settings.messagebox.askyesno", ask)
+    monkeypatch.setattr("pc.model_settings.confirm_server", ask)
     editor = desktop.settings_ui.models
     desktop.settings["model_base"].set("https://new.example.test/v1/models/")
     assert not desktop.settings["model_key"].get()
@@ -100,7 +100,7 @@ def test_verify_screenshot_uses_its_own_model_and_key(desktop, monkeypatch):
 
 
 def test_cancel_and_late_replies(desktop, monkeypatch):
-    monkeypatch.setattr("pc.model_settings.messagebox.askyesno", lambda *a, **kw: False)
+    monkeypatch.setattr("pc.model_settings.confirm_server", lambda *a, **kw: False)
     editor = desktop.settings_ui.models
     previous = editor.request
     editor.verify(False)
@@ -209,7 +209,16 @@ def test_tabs_preserve_edits_and_show_resolved_model(desktop):
     assert editor.route_models["screenshot"].cget("text") == "vision"
     route = editor.route_selectors["calendar"]
     route.set("图片")
-    route.event_generate("<<ComboboxSelected>>")
+    if hasattr(window, "control"):
+        import ctypes
+        from ctypes import wintypes
+        user = ctypes.WinDLL("user32")
+        user.GetParent.restype = wintypes.HWND
+        handle = window.control.control("model_route_calendar")
+        user.SendMessageW(user.GetParent(handle), 0x111, (1 << 16) | user.GetDlgCtrlID(handle), handle)
+        desktop.process_events()
+    else:
+        route.event_generate("<<ComboboxSelected>>")
     desktop.root.update()
     assert editor.route_models["calendar"].cget("text") == "vision"
     editor.tabs["profiles"].invoke()

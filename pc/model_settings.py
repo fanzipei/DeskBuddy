@@ -1,20 +1,24 @@
 """Shared editor for named OpenAI-compatible API profiles."""
 from copy import deepcopy
-import tkinter as tk
-from tkinter import messagebox, ttk
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from deskbuddy.api_profiles import DEFAULT_API, NEEDS_KEY, PURPOSES, api_profile, route_model
-from . import ui
 from .ai import AiClient
 from .summarizer import api_endpoint
 
 FOLLOW_DEFAULT = "使用默认接口"
 
 
+def confirm_server(view, message):
+    if hasattr(view, "control"):
+        return view.control.confirm("确认接口地址", message)
+    from tkinter import messagebox
+    return messagebox.askyesno("确认接口地址", message, parent=view.window, default="no")
+
+
 class ModelSettings:
-    def __init__(self, view):
+    def init_profiles(self, view):
         self.view, self.app = view, view.app
         self.fields = self.app.settings
         self.profiles = deepcopy(view.config["model_apis"])
@@ -28,6 +32,10 @@ class ModelSettings:
         self.request = None
         self.model_ids = ()
 
+    def __init__(self, view):
+        import tkinter as tk
+        from . import ui
+        self.init_profiles(view)
         self.px = view.px
         px = self.px
         body = view.pages["api"].inner
@@ -63,6 +71,8 @@ class ModelSettings:
         self.view.pages["api"].canvas.yview_moveto(0)
 
     def control(self, parent, key, *, choices=False, secret=False):
+        import tkinter as tk
+        from tkinter import ttk
         variable = self.fields[key] = tk.StringVar(master=parent)
         if choices:
             widget = ttk.Combobox(parent, textvariable=variable, state="readonly",
@@ -75,6 +85,8 @@ class ModelSettings:
         return widget
 
     def build_editor(self, panel):
+        import tkinter as tk
+        from . import ui
         px = self.px
         bar = tk.Frame(panel, bg=ui.SURFACE, padx=px(18), pady=px(13))
         bar.pack(fill="x")
@@ -125,11 +137,14 @@ class ModelSettings:
         self.status.bind("<Configure>", lambda e: self.status.configure(wraplength=max(1, e.width-4)))
 
     def message(self, text, state=None):
+        from . import ui
         color = {"ok": ui.SUCCESS, "warning": ui.WARNING}.get(state, ui.MUTED)
         self.indicator.configure(fg=color)
         self.status.configure(text=text, fg=color)
 
     def build_routes(self, panel):
+        import tkinter as tk
+        from . import ui
         px = self.px
         table = tk.Frame(panel, bg=ui.INPUT)
         table.pack(fill="x")
@@ -193,15 +208,18 @@ class ModelSettings:
             self.fields["model_" + field].set(value)
         self.loading = False
         self.sync_selectors()
-        if identifier == DEFAULT_API:
+        self.show_profile_actions(identifier == DEFAULT_API)
+        self.invalidate()
+        if refresh:
+            self.refresh()
+
+    def show_profile_actions(self, default):
+        if default:
             self.badge.grid()
             self.delete_button.grid_remove()
         else:
             self.badge.grid_remove()
             self.delete_button.grid()
-        self.invalidate()
-        if refresh:
-            self.refresh()
 
     def invalidate(self, *_):
         if self.loading:
@@ -240,9 +258,8 @@ class ModelSettings:
         approval = (self.selected, profile["key_ref"], base)
         if approval in self.approved:
             return
-        if not messagebox.askyesno("确认接口地址",
-                f"「{profile['name']}」将改用新的服务器。\n\n原地址：{previous.netloc}\n新地址：{base}\n\n确认将此接口的原密钥用于新地址？",
-                parent=self.view.window, default="no"):
+        if not confirm_server(self.view,
+                f"「{profile['name']}」将改用新的服务器。\n\n原地址：{previous.netloc}\n新地址：{base}\n\n确认将此接口的原密钥用于新地址？"):
             raise ValueError("已取消使用原密钥，未向新服务器发送请求。")
         self.approved.add(approval)
 

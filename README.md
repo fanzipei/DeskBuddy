@@ -33,7 +33,7 @@ Windows 电脑可单独运行桌面日历和便签。按需选购下面的显示
 
 ### 启用 Rust 核心（Windows，可选）
 
-当前 Rust 扩展接口版本为 5。升级后请重新编译，不需要刷写设备或转换已有数据。
+当前 Rust 扩展接口版本为 6。升级后请重新编译，不需要刷写设备或转换已有数据。
 
 - Rust 直接创建 Windows 桌宠、悬浮面板、日程录入与编辑窗口、系统托盘和便签输入、预览窗口。桌宠使用透明分层窗口绘制，支持跨屏拖动、悬停和日期更新。触屏相关的全局快捷键由 Rust 注册，修改时若发生冲突会保留原组合。
 - 悬浮面板的日程和小屏页支持缩放、深浅色、双击编辑和右键操作。日历上可用方向键选日期、Page Up / Page Down 翻月、Home 回到今天。按 Tab 切换页面，便签可拖动排序，Ctrl + Enter 保存，Esc 取消编辑。
@@ -42,7 +42,9 @@ Windows 电脑可单独运行桌面日历和便签。按需选购下面的显示
 - 便签用 Rust 合并设备记录与离线操作，计算显示顺序、删除版本链和回执结果。状态文件和新闻缓存沿用原 JSON 格式，由 Rust 写入同目录临时文件，同步到磁盘后再替换旧文件。
 - 新闻使用 Rust 进行刷新调度、标题去重、候选轮换与探索评分、偏好压缩、上下文预算计算、正文清理与切分、推荐混排、多来源合并、队列保留和已读记录合并。
 - 微信新闻查询、长消息分段和已读回执分配迁入 Rust。模型密钥和微信凭据通过同一套 Windows DPAPI 封装读写，沿用原文件。
-- 当前仍需 Python 环境。设置窗口使用 Tk，事件循环、截图选区和剪贴板读取使用 Qt。附件处理、蓝牙连接、微信收发、模型请求和 SQLite 事务仍由 Python 管理。未加载扩展时可继续使用 Python 界面和业务逻辑。
+- v6 将概览、桌面与快捷键、设备与显示、模型、新闻、微信六个设置页和托盘线程的 Windows 消息循环迁入 Rust。Ctrl + S 保存，Esc 关闭。模型列表刷新期间保留已选模型，更换服务器时会先询问是否沿用本机密钥。
+- 日程附件和触屏截图识别共用 Rust 框选窗口。支持跨屏拖动，Esc 或右键取消。整屏图像仅保存在内存中，只有选区会交给后续处理。
+- 当前仍需 Python 环境。日历主线程的事件循环与剪贴板仍使用 Qt。截图采集、二维码编码、附件处理、蓝牙连接、微信收发、模型请求和 SQLite 事务仍由 Python 管理。未加载扩展时可继续使用 Python 界面和业务逻辑。
 
 先安装 Rust stable（x64 MSVC，1.88 或更新）和 Visual Studio 的 C++ 桌面开发工具。安装脚本检测到 Cargo 后会自动编译。加 `-BuildNative` 可要求构建必须成功，加 `-SkipNative` 可跳过编译。已有安装请从托盘退出 DeskBuddy，再在项目根目录执行以下命令。
 
@@ -53,7 +55,7 @@ cargo test --locked --manifest-path native/Cargo.toml
 .\.venv\Scripts\python.exe -m pytest -q tests
 ```
 
-重新启动后，查看 `logs/deskbuddy.log` 的启动记录，`engine=Rust` 表示加载成功。`Hover panel: Rust/Win32` 表示已启用原生悬浮面板，`Calendar composer: Rust/Win32` 表示已启用原生日程窗口。v3 扩展继续使用 Qt 悬浮面板，v3 和 v4 扩展继续使用 Qt 日程窗口。更新 Rust 源码后请重新编译。缺少扩展或接口版本不兼容时自动回退到 Python。临时禁用时，先退出程序，在当前 PowerShell 中执行 `$env:DESKBUDDY_PYTHON_ONLY='1'`，再运行 `.\.venv\Scripts\python.exe -m deskbuddy`。关闭该终端后，从原快捷方式启动即可恢复默认选择。
+重新启动后，查看 `logs/deskbuddy.log` 的启动记录，`engine=Rust` 表示加载成功。`Hover panel: Rust/Win32` 表示已启用原生悬浮面板，`Calendar composer: Rust/Win32` 表示已启用原生日程窗口。打开设置后，`Settings window: Rust/Win32` 表示已启用原生设置页。v3 至 v5 扩展沿用旧版设置和截图窗口，缺少原生组件时仍可回退到 Tk 或 Qt。更新 Rust 源码后请重新编译。缺少扩展或接口版本不兼容时自动回退到 Python。临时禁用时，先退出程序，在当前 PowerShell 中执行 `$env:DESKBUDDY_PYTHON_ONLY='1'`，再运行 `.\.venv\Scripts\python.exe -m deskbuddy`。关闭该终端后，从原快捷方式启动即可恢复默认选择。
 
 ## 日常操作
 

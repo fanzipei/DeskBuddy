@@ -110,7 +110,7 @@ impl Resources {
     pub fn editor_font(&self) -> HFONT {
         self.fonts[BODY]
     }
-    unsafe fn logo(&mut self, dc: HDC, day: u32) {
+    pub(crate) unsafe fn logo(&mut self, dc: HDC, day: u32) {
         if self.day != day {
             let (width, height, pixels) =
                 crate::mascot::render(self.scale * 0.32, day as u8, false, false);
