@@ -7,7 +7,7 @@ import logging
 
 from PySide6.QtCore import QObject, QPoint, QThread, QTimer, Signal
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QMenu
 
 from .ble import BleWorker
 from .core import DATA, Clarification, Settings, Store, now
@@ -21,7 +21,8 @@ from .wechat import LoginWorker, WechatWorker, WechatQueue
 from .remote import understand as understand_remote, describe, event_label
 from .editor import EventEditor
 from .native import Hotkey, SnipOverlay, image_base64
-from .ui import CalendarPanel, Composer, apply_theme
+from .panel import create_panel
+from .ui import Composer, apply_theme
 from .pet import create_pet
 
 
@@ -69,7 +70,7 @@ class Controller(QObject):
         if self.settings.pet_x == -1 or not any(s.availableGeometry().contains(desired) for s in application.screens()):
             desired = QPoint(screen.right() - 150, screen.bottom() - 155)
         self.pet.move(desired)
-        self.panel = CalendarPanel(self)
+        self.panel = create_panel(self)
         self.composer = Composer(self)
         self.pet.clicked.connect(self.show_composer)
         self.pet.hovered.connect(lambda: self.hover_timer.start(280))
@@ -185,8 +186,8 @@ class Controller(QObject):
         if self.editor_dialog and self.editor_dialog.isVisible(): return
         if self.overlays or self.composer.isVisible() or self.pet.drag_start is not None:
             return
-        if not self.panel.isVisible() and not self.panel.note_edit.toPlainText():
-            self.panel.tabs.setCurrentIndex(0)
+        if not self.panel.isVisible():
+            self.panel.prepare()
         self.panel.refresh_marks()
         self.panel.refresh_touch()
         area = self.pet.screen().availableGeometry()
@@ -195,9 +196,7 @@ class Controller(QObject):
             x = self.pet.x() + self.pet.width() + 8
         x = max(area.left(), min(x, area.right() - self.panel.width()))
         y = max(area.top() + 8, min(self.pet.y() + self.pet.height() - self.panel.height(), area.bottom() - self.panel.height() - 8))
-        self.panel.move(x, y)
-        self.panel.show()
-        self.panel.raise_()
+        self.panel.show_panel(x, y, self.pet.screen())
         self.leave_count = 0
 
     def check_hover(self):
@@ -254,7 +253,7 @@ class Controller(QObject):
                 self.apply_panel_action({'kind': 'delete', 'event_id': original.id,
                                          '_expected_event': asdict(original)})
             except (Clarification, ValueError, OSError) as error:
-                QMessageBox.warning(self.panel, '删除日程失败', str(error))
+                self.notify('删除日程失败', str(error))
 
     def show_editor(self, occurrence):
         if self.editor_dialog and self.editor_dialog.isVisible():
@@ -623,5 +622,6 @@ class Controller(QObject):
         for worker in (self.wechat_worker, self.wechat_login_worker):
             if worker and worker.isRunning():
                 worker.requestInterruption(); worker.wait(14000)
+        self.panel.close()
         self.pet.close()
         self.store.db.close()

@@ -48,7 +48,7 @@ const SS_NOTIFY: u32 = 0x100;
 type Event = (&'static str, String);
 type Combo = (u32, u32);
 
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 fn put(buf: &mut [u16], text: &str) {
@@ -61,15 +61,15 @@ fn put(buf: &mut [u16], text: &str) {
     }
     buf[n] = 0;
 }
-unsafe fn read(hwnd: HWND) -> String {
+pub(super) unsafe fn read(hwnd: HWND) -> String {
     let mut buf = vec![0u16; GetWindowTextLengthW(hwnd) as usize + 1];
     let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
     String::from_utf16_lossy(&buf[..n as usize]).replace("\r\n", "\n")
 }
-unsafe fn set(hwnd: HWND, s: &str) {
+pub(super) unsafe fn set(hwnd: HWND, s: &str) {
     SetWindowTextW(hwnd, wide(s).as_ptr());
 }
-fn os_error() -> PyErr {
+pub(super) fn os_error() -> PyErr {
     PyOSError::new_err(std::io::Error::last_os_error().to_string())
 }
 

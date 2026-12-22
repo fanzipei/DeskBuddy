@@ -1,4 +1,4 @@
-"""Bridge native Win32 mascot events to the existing Qt calendar panel."""
+"""Bridge native Win32 mascot events to the calendar controller."""
 import logging
 
 from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Signal

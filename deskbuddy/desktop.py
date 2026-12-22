@@ -74,7 +74,7 @@ class CalendarLink:
                 elif command == "panel_note_result":
                     calendar.panel.note_saved(value)
                 elif command == "panel_order_error":
-                    calendar.panel.note_result.setText(value)
+                    calendar.panel.show_note_error(value)
                 elif command == "model":
                     calendar.settings.provider = "myllm"
                     (calendar.settings.shared_api_url, calendar.settings.myllm_model,

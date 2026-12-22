@@ -127,14 +127,20 @@ def run(args, directory):
             desktop.events.put((action, None))
 
         if args.smoke_test:
-            assert calendar.pet.isVisible() and calendar.desktop is desktop and calendar.panel.tabs.count() == 2
+            assert calendar.pet.isVisible() and calendar.desktop is desktop
             from .backend import native
             if native is not None:
                 from calendar_pet.pet import NativePet
                 assert isinstance(calendar.pet, NativePet)
+            if hasattr(native, "HoverPanel"):
+                from calendar_pet.panel import NativePanel
+                assert isinstance(calendar.panel, NativePanel)
+            else:
+                assert calendar.panel.tabs.count() == 2
+
             def check_note_panel():
-                calendar.panel.write_note()
-                calendar.panel.note_edit.setPlainText("悬浮面板测试便签")
+                calendar.show_note_panel()
+                calendar.panel.set_draft("悬浮面板测试便签")
                 calendar.panel.send_note()
             QTimer.singleShot(220, check_note_panel)
             # The smoke test rebuilds the full Tk settings window six times.

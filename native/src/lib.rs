@@ -11,6 +11,8 @@ mod mix;
 mod news_queue;
 mod notes;
 #[cfg(windows)]
+mod panel;
+#[cfg(windows)]
 mod pet;
 mod recommend;
 mod recurrence;
@@ -56,6 +58,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_class::<shell::DesktopShell>()?;
         module.add_function(wrap_pyfunction!(credentials::dpapi, module)?)?;
         module.add_class::<pet::Mascot>()?;
+        module.add_class::<panel::HoverPanel>()?;
         module.add_function(wrap_pyfunction!(mascot::mascot_pixels, module)?)?;
         module.add_function(wrap_pyfunction!(shell::parse_hotkey, module)?)?;
         module.add_function(wrap_pyfunction!(shell::popup_position, module)?)?;
@@ -68,6 +71,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(ics::export_ics, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::agenda_rows, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::device_snapshot, module)?)?;
-    module.add("API_VERSION", 3)?;
+    module.add("API_VERSION", 4)?;
     Ok(())
 }

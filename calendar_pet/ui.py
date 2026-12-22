@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import calendar
 import ctypes
-from datetime import date, timedelta
+from datetime import date
 import math
 import re
 import sys
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QCalendarWidget, QDialog, QFileDialo
 
 from deskbuddy.backend import native
 from .core import now
+from .panel import event_days
 
 STYLE = '''
 QWidget { color: #243f37; font-family: "Microsoft YaHei UI"; font-size: 13px; }
@@ -628,17 +629,24 @@ class CalendarPanel(QWidget):
         first = date(self.cal.yearShown(), self.cal.monthShown(), 1)
         last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
         self.cal.marked = {day for e in self.controller.store.between(first, last)
-                           for day in self.event_days(e, first, last)}
+                           for day in event_days(e, first, last)}
         self.cal.updateCells()
         self.refresh_agenda()
 
-    @staticmethod
-    def event_days(e, first, last):
-        from datetime import datetime
-        begin = max(e.dt.date(), first)
-        end = (datetime.fromisoformat(e.end) - timedelta(microseconds=1)).date() if e.end else e.dt.date()
-        end = min(max(end, e.dt.date()), last)
-        return [begin + timedelta(days=i) for i in range(max(0, (end - begin).days + 1))]
+    def prepare(self):
+        if not self.note_edit.toPlainText() and self.edit_id is None:
+            self.tabs.setCurrentIndex(0)
+
+    def show_panel(self, x, y, screen):
+        self.move(x, y)
+        self.show()
+        self.raise_()
+
+    def set_draft(self, value):
+        self.note_edit.setPlainText(value)
+
+    def show_note_error(self, message):
+        self.note_result.setText(message)
 
     def refresh_agenda(self):
         selected = self.cal.selectedDate().toPython()
