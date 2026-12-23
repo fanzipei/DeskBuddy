@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import httpx
 from deskbuddy.models import API_AGENT
+from deskbuddy import model_http
 from deskbuddy.api_profiles import profile_api_key
 from pc.secrets import ApiKeyStore
 from pc.summarizer import api_endpoint
@@ -79,13 +80,31 @@ class Ollama:
         self._models = None
         self.api_key = api_key
 
+    def _openai(self, suffix, payload=None):
+        url = self.openai_base() + suffix
+        headers = {'User-Agent': API_AGENT, **self.headers()}
+        if model_http.available():
+            data = json.dumps(payload, ensure_ascii=False).encode() if payload is not None else None
+            status, raw = model_http.send(url, headers.get("Authorization", ""), 240 if data else 8, data)
+            if len(raw) > (256 * 1024 if data else 1024 * 1024):
+                raise ValueError("模型接口返回内容过大。")
+            response = httpx.Response(status, content=raw)
+        else:
+            timeout = 8 if payload is None else httpx.Timeout(240, connect=8)
+            with httpx.Client(trust_env=False, timeout=timeout) as client:
+                response = (client.get(url, headers=headers) if payload is None else
+                            client.post(url, headers=headers, json=payload))
+        if response.is_redirect:
+            raise ValueError("模型接口返回重定向，请检查 API 基础地址。")
+        self.raise_error(response, self.settings.provider)
+        return response.json()
+
     def models(self):
+        if self.settings.provider in OPENAI_PROVIDERS:
+            data = self._openai('/models')
+            self._models = [{**item, 'name': item['id']} for item in data.get('data', [])]
+            return self._models
         with httpx.Client(trust_env=False, timeout=8) as client:
-            if self.settings.provider in OPENAI_PROVIDERS:
-                response = client.get(self.openai_base() + '/models', headers={'User-Agent': API_AGENT, **self.headers()})
-                self.raise_error(response, self.settings.provider)
-                self._models = [{**item, 'name': item['id']} for item in response.json().get('data', [])]
-                return self._models
             response = client.get(local_url(self.settings.ollama_url) + '/api/tags')
             response.raise_for_status()
             return response.json().get('models', [])
@@ -176,10 +195,7 @@ class Ollama:
                 payload.update(reasoning_effort='none', chat_template_kwargs={'enable_thinking': False})
             elif self.settings.provider == 'unsloth':
                 payload.update(enable_thinking=False, enable_tools=False, enabled_tools=[], max_tool_calls_per_message=0)
-            with httpx.Client(trust_env=False, timeout=httpx.Timeout(240, connect=8)) as client:
-                response = client.post(self.openai_base() + '/chat/completions', headers={'User-Agent': API_AGENT, **self.headers()}, json=payload)
-                self.raise_error(response, self.settings.provider)
-                choice = response.json()['choices'][0]
+            choice = self._openai('/chat/completions', payload)['choices'][0]
             return {'message': choice['message'], 'done_reason': choice.get('finish_reason')}
         payload = {'model': self.settings.model, 'messages': messages, 'stream': False, 'format': schema,
                    'options': {'temperature': 0, 'num_ctx': 16384, 'num_predict': tokens}, 'keep_alive': '10m'}

@@ -182,6 +182,7 @@ def test_shared_model_picker_reads_openai_model_ids(tmp_path, monkeypatch):
     response.read.return_value = json.dumps({"data": [
         {"id": "vision-model"}, {"id": "text-model"}, {"id": "vision-model"}, {"id": ""},
     ]}).encode()
+    monkeypatch.setattr(ai, "getproxies", lambda: {"https": "http://proxy.example.test"})
     monkeypatch.setattr(ai, "build_opener", lambda policy: opener)
     client = ai.AiClient(SimpleNamespace(load=lambda: "test-api-key"), tmp_path)
     config = {"llm_base_url": "https://example.test/v1/chat/completions/"}

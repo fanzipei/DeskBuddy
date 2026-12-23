@@ -12,6 +12,9 @@ mod ics;
 #[cfg(windows)]
 mod mascot;
 mod mix;
+#[cfg(windows)]
+mod model_http;
+mod news_batches;
 mod news_queue;
 mod notes;
 #[cfg(windows)]
@@ -63,6 +66,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(dates::normalize_dates, module)?)?;
     #[cfg(windows)]
     {
+        module.add_function(wrap_pyfunction!(model_http::model_http, module)?)?;
         module.add_class::<shell::DesktopShell>()?;
         module.add_function(wrap_pyfunction!(credentials::dpapi, module)?)?;
         module.add_class::<pet::Mascot>()?;
@@ -83,6 +87,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(ics::export_ics, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::agenda_rows, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::device_snapshot, module)?)?;
-    module.add("API_VERSION", 6)?;
+    module.add_function(wrap_pyfunction!(news_batches::news_batches, module)?)?;
+    module.add("API_VERSION", 7)?;
     Ok(())
 }

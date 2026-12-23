@@ -1,6 +1,7 @@
 """Fit news requests to the active model window and retry only oversized chunks."""
 import json
 from deskbuddy.backend import native
+from deskbuddy.model_http import OutputTruncated
 import logging
 import re
 import threading
@@ -72,7 +73,7 @@ class NewsContext:
 
     def overflow(self, config, error):
         message = str(error).lower()
-        if not re.search(r"context (?:size|length|window|limit)|context_length_exceeded|too many tokens|上下文|模型输出被截断", message):
+        if not re.search(r"context (?:size|length|window|limit)|context_length_exceeded|too many tokens|上下文", message):
             return False
         match = re.search(r"context (?:size|length|window|limit)\D{0,18}([\d,]+)", message)
         if match:
@@ -83,7 +84,45 @@ class NewsContext:
                     self.windows[key] = min(size, self.windows.get(key, (size,))[0]), time.monotonic() + 900
         return True
 
+    def _request(self, config, system, complete):
+        def send(content, first, retry, can_split):
+            for output in dict.fromkeys((first, retry)):
+                try:
+                    reply = complete({**config, "news_output_tokens": output}, system, content)
+                    return reply, self.window(config)
+                except ValueError as error:
+                    if isinstance(error, OutputTruncated):
+                        if output < retry:
+                            LOG.info("News output truncated, growing token limit from %d to %d", output, retry)
+                            continue
+                        # Only split if shorter input can actually free output space.
+                        if not can_split or output >= 3072:
+                            raise
+                    elif not can_split or not self.overflow(config, error):
+                        raise
+                    return None, self.window(config)
+        return send
+
+    def _native_batches(self, config, system, data, complete):
+        count = len(data.get("headlines", data.get("feedback", [])))
+        reply, batches = native.news_batches(
+            system, encode(data), (START, END), config.get("news_limit", count),
+            self.window(config), self._request(config, system, complete))
+        if batches > 1 and "exploration_ids" in data:
+            LOG.info("News selection: %d headlines, %d batches, %d token window",
+                     count, batches, self.window(config))
+        return reply
+
+    def _bounded(self, config, system, content, minimum, can_split, complete):
+        available = self.window(config) - tokens(system) - tokens(content) - 128
+        first = min(available, max(1024, minimum))
+        retry = min(available, max(3072, minimum))
+        reply, _ = self._request(config, system, complete)(content, first, retry, can_split)
+        return reply
+
     def structured(self, config, system, data, complete):
+        if hasattr(native, "news_batches"):
+            return self._native_batches(config, system, data, complete)
         learning = "feedback" in data
         field = "feedback" if learning else "headlines"
         selecting = "exploration_ids" in data
@@ -124,12 +163,8 @@ class NewsContext:
             if not fits and len(batch) <= 1:
                 raise ValueError("单条新闻和提示超出当前模型可用窗口。")
             if fits:
-                try:
-                    reply = complete({**config, "news_output_tokens": output_tokens}, system, content)
-                except ValueError as error:
-                    if not self.overflow(config, error) or len(batch) <= 1:
-                        raise
-                else:
+                reply = self._bounded(config, system, content, output_tokens, len(batch) > 1, complete)
+                if reply is not None:
                     if translating and len(batch) == len(rows):
                         # The caller validates translations and supplies correction feedback.
                         return reply
@@ -172,14 +207,17 @@ class NewsContext:
         return encode({output: merged[:limit]})
 
     def article(self, config, system, data, complete):
+        if hasattr(native, "news_batches"):
+            return self._native_batches(config, system, data, complete)
+
         def summarize(payload, depth=0):
             content = encode(payload)
-            if tokens(system) + tokens(content) + 512 <= self.window(config) or depth >= 8:
-                try:
-                    return complete({**config, "news_output_tokens": 384}, system, content)
-                except ValueError as error:
-                    if not self.overflow(config, error) or depth >= 8:
-                        raise
+            if tokens(system) + tokens(content) + 512 <= self.window(config):
+                reply = self._bounded(config, system, content, 384, depth < 8, complete)
+                if reply is not None:
+                    return reply
+            if depth >= 8:
+                raise ValueError("正文分段次数已达上限，请检查模型窗口。")
             reports = payload.get("related_reports", [])
             body = payload["body"]
             if reports:

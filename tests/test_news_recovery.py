@@ -15,6 +15,10 @@ from pc.summarizer import ApiResponseError
 class NewsApiRecoveryTests(unittest.TestCase):
     config = {"llm_model":"test", "llm_base_url":"https://example.org/v1"}
 
+    def setUp(self):
+        # Exercise the urllib proxy path even on native Windows builds.
+        self.enterContext(patch("pc.ai.getproxies", return_value={"https": "http://proxy.example.test"}))
+
     def client(self, directory):
         keys=Mock(); keys.load.return_value="test-private-key"
         return AiClient(keys,directory,timeout=120,retries=1)

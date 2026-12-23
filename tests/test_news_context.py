@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from deskbuddy.model_http import OutputTruncated
 from pc.news_context import NewsContext, tokens
 from pc.summarizer import ApiResponseError
 
@@ -88,3 +89,55 @@ def test_learning_carries_each_partial_profile_to_the_next_batch():
     profile = model.structured({"llm_model": "test"}, "学习", data, learn)
     assert seen == list(range(48))
     assert json.loads(profile)["prefer"] == ["47"]
+
+
+def test_truncated_selection_gets_more_output_without_losing_candidates():
+    model = context(4096)
+    config = {"llm_model": "test", "news_limit": 30}
+    data = {"headlines": [{"id": 1, "title": "标题"}], "skill": "", "exploration_ids": []}
+    request = Mock(side_effect=[OutputTruncated("模型输出被截断，请重试。"), '{"selected":[1]}'])
+    result = model.structured(config, "筛选", data, request)
+    assert json.loads(result) == {"selected": [{"id": 1}]}
+    first, second = [call.args for call in request.call_args_list]
+    assert first[1:] == second[1:]
+    assert first[0]["news_output_tokens"] < second[0]["news_output_tokens"] <= 3072
+    assert model.window(config) == 4096
+    assert "news_output_tokens" not in config
+
+
+def test_persistent_truncation_stops_without_retrying_every_title():
+    model = context(4096)
+    config = {"llm_model": "test"}
+    data = {"headlines": [{"id": n, "title": "新闻"} for n in range(20)],
+            "skill": "", "exploration_ids": []}
+    request = Mock(side_effect=OutputTruncated("模型输出被截断，请重试。"))
+    with pytest.raises(ValueError, match="截断"):
+        model.structured(config, "筛选", data, request)
+    assert request.call_count == 2
+
+
+def test_translation_split_keeps_ids_and_omits_long_failed_attempt():
+    model = context(2048)
+    config = {"llm_model": "test"}
+    rows = [{"id": n, "title": "标题" * 30} for n in range(6)]
+    seen = []
+
+    def translate(config, system, content):
+        assert tokens(content) + tokens(system) + config["news_output_tokens"] + 128 <= 2048
+        payload = json.loads(content)
+        assert "previous_response" not in payload
+        seen.append(payload)
+        return json.dumps({"translations": payload["headlines"]}, ensure_ascii=False)
+
+    reply = model.structured(config, "翻译", {"headlines": rows, "previous_response": "错" * 2048}, translate)
+    assert len(seen) > 1
+    assert json.loads(reply)["translations"] == rows
+
+
+def test_single_item_too_large_never_sent():
+    request = Mock()
+    with pytest.raises(ValueError, match="窗口"):
+        context(512).structured({"llm_model": "test"}, "筛选", {
+            "headlines": [{"id": 1, "title": "新闻" * 1024}], "skill": "", "exploration_ids": []
+        }, request)
+    request.assert_not_called()

@@ -10,9 +10,10 @@ import re
 import secrets
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener, getproxies
 from PIL import Image, ImageDraw, ImageFont
 from deskbuddy.models import API_AGENT
+from deskbuddy import model_http
 from deskbuddy.api_profiles import profile_api_key
 from .summarizer import api_endpoint, is_local_api, NoApiRedirect, ApiResponseError, api_response_error
 
@@ -58,6 +59,19 @@ class AiClient:
             return build_opener(NoApiRedirect(), ProxyHandler({}))
         return build_opener(NoApiRedirect())
 
+    def _read(self, base, request, timeout, limit):
+        # Keep urllib's configured proxy route for public APIs.
+        if model_http.available() and (is_local_api(base) or not getproxies().get(request.type)):
+            status, raw = model_http.send(request.full_url, request.get_header("Authorization", ""),
+                                          timeout, request.data)
+            if 300 <= status < 400:
+                raise ValueError("API 地址发生重定向，请填写最终接口地址。")
+            if not 200 <= status < 300:
+                raise HTTPError(request.full_url, status, "API", {}, io.BytesIO(raw))
+            return raw
+        with self.opener(base).open(request, timeout=timeout) as response:
+            return response.read(limit + 1)
+
     def model_records(self, config):
         base = config["llm_base_url"]
         url = api_endpoint(base).removesuffix("/chat/completions") + "/models"
@@ -68,8 +82,7 @@ class AiClient:
         request = Request(url, headers=headers, method="GET")
         limit = 1024 * 1024
         try:
-            with self.opener(base).open(request, timeout=min(self.timeout, 10)) as response:
-                raw = response.read(limit + 1)
+            raw = self._read(base, request, min(self.timeout, 10), limit)
         except HTTPError as exc:
             status = exc.code
             exc.close()
@@ -78,7 +91,7 @@ class AiClient:
             if status == 401:
                 raise ValueError(f"读取模型列表失败（HTTP {status}），请检查 API 密钥。") from None
             raise ValueError(f"读取模型列表失败（HTTP {status}），请检查 API 基础地址。") from None
-        except (URLError, TimeoutError):
+        except (URLError, TimeoutError, ConnectionError):
             raise ValueError("无法读取模型列表，请检查接口地址和网络后刷新。") from None
         if len(raw) > limit:
             raise ValueError("接口返回的模型列表过大。")
@@ -137,13 +150,12 @@ class AiClient:
             headers["Authorization"] = "Bearer " + key
         request=Request(api_endpoint(base),data=json.dumps(payload,ensure_ascii=False).encode(),headers=headers)
         try:
-            with self.opener(base).open(request, timeout=self.timeout) as response:
-                raw=response.read(256*1024+1)
+            raw = self._read(base, request, self.timeout, 256 * 1024)
             if len(raw)>256*1024:
                 raise ValueError("API 返回内容过大。")
             choice=json.loads(raw)["choices"][0]
             if choice.get("finish_reason")=="length":
-                raise ValueError("模型输出被截断，请重试。")
+                raise model_http.OutputTruncated("模型输出被截断，请重试。")
             text=choice["message"]["content"]
             if not isinstance(text,str) or not text.strip():
                 raise ValueError("模型未返回文字。")
