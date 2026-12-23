@@ -1,5 +1,7 @@
 mod agenda;
 mod article;
+#[cfg(windows)]
+mod ble;
 mod calendar_db;
 #[cfg(windows)]
 mod credentials;
@@ -71,6 +73,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(windows)]
     {
         module.add_function(wrap_pyfunction!(model_http::model_http, module)?)?;
+        module.add_class::<ble::BleTransport>()?;
         module.add_class::<shell::DesktopShell>()?;
         module.add_function(wrap_pyfunction!(credentials::dpapi, module)?)?;
         module.add_class::<pet::Mascot>()?;
@@ -96,6 +99,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(model_codec::chat_reply, module)?)?;
     module.add_class::<database::Database>()?;
     module.add_function(wrap_pyfunction!(database::backup_database, module)?)?;
-    module.add("API_VERSION", 9)?;
+    module.add("API_VERSION", 10)?;
     Ok(())
 }

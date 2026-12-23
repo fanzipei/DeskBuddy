@@ -9,6 +9,7 @@ import zlib
 
 from PySide6.QtCore import QThread, Signal
 from deskbuddy.backend import native
+from deskbuddy.bluetooth import connect
 
 from .display import FRAME_BYTES
 from .device_data import deletion_ack, deletion_message, snapshot_packets
@@ -162,9 +163,6 @@ class BleWorker(QThread):
             self.status.emit('蓝牙服务已停止，请重启助手')
 
     async def work(self):
-        from bleak import BleakClient, BleakScanner
-        from bleak.backends.winrt.util import uninitialize_sta
-        uninitialize_sta()
         sent_version = -1
         while not self.isInterruptionRequested():
             self.linked.emit(False)
@@ -174,26 +172,18 @@ class BleWorker(QThread):
                 continue
             try:
                 self.status.emit('正在寻找日历屏…')
-                saved = self.settings.ble_address.lower()
-                device = await BleakScanner.find_device_by_filter(
-                    lambda d, a: SERVICE in [u.lower() for u in a.service_uuids]
-                    and (not saved or d.address.lower() == saved),
-                    timeout=8, service_uuids=[SERVICE])
-                if not device:
-                    self.status.emit('日历屏未连接 · 自动重试中')
-                    await asyncio.sleep(5)
-                    continue
-                self.status.emit('正在连接日历屏…')
-                async with BleakClient(device, timeout=25, pair=True, winrt={'use_cached_services': False}) as client:
+                async with connect(
+                    self.settings.ble_address.strip(), SERVICE,
+                    lambda: self.isInterruptionRequested() or not self.settings.ble_enabled,
+                    actions=ACTIONS, status=STATUS,
+                    found=lambda: self.status.emit('正在连接日历屏…'),
+                ) as (client, actions_char):
                     self.linked.emit(True)
-                    self.found.emit(device.address)
+                    self.found.emit(client.address)
                     self.status.emit('日历屏已连接')
                     sent_version = -1
                     sent_snapshot = -1
                     next_telemetry = 0
-                    characteristic = client.services.get_characteristic(WRITE)
-                    actions_char = client.services.get_characteristic(ACTIONS)
-                    await asyncio.wait_for(client.read_gatt_char(STATUS), timeout=8)
                     # WinRT's initial MTU can be 23 until service discovery and
                     # the first encrypted operation finish negotiating the link.
                     await asyncio.sleep(0.5)
@@ -213,7 +203,7 @@ class BleWorker(QThread):
                             chunk = min(171, max(11, client.mtu_size - 12))
                             self.status.emit('正在同步设备提醒列表…')
                             stream = snapshot_packets(raw, transfer_id, chunk)
-                            if await self.send_transfer(client, characteristic, stream, transfer_id, zlib.crc32(raw), 3):
+                            if await self.send_transfer(client, WRITE, stream, transfer_id, zlib.crc32(raw), 3):
                                 sent_snapshot = metadata_version
                                 await asyncio.sleep(0.6)
                             continue
@@ -224,7 +214,7 @@ class BleWorker(QThread):
                             frame_id = int(time.time() * 1000) & 0xffffffff
                             self.status.emit('正在同步日历…')
                             stream = packets(frame, frame_id, int(time.time()), persist, chunk, rotation, theme)
-                            if not await self.send_transfer(client, characteristic, stream, frame_id,
+                            if not await self.send_transfer(client, WRITE, stream, frame_id,
                                                             zlib.crc32(frame), 1, actions_char):
                                 continue
                             sent_version = version

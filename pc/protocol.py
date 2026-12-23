@@ -54,7 +54,14 @@ class Protocol:
         self.loop = asyncio.get_running_loop()
 
     async def start(self):
+        if hasattr(self.client, "on_disconnect"):
+            self.client.on_disconnect = self._fail_pending
         await self.client.start_notify(TX, self.notification)
+
+    def _fail_pending(self, exc):
+        for future in self.pending.values():
+            if not future.done():
+                future.set_exception(exc)
 
     def notification(self, sender, data):
         try:
@@ -66,9 +73,7 @@ class Protocol:
                 elif "event" in value:
                     self.on_event(value)
         except Exception as exc:
-            for future in self.pending.values():
-                if not future.done():
-                    future.set_exception(exc)
+            self._fail_pending(exc)
 
     async def request(self, operation, timeout=30):
         async with self.lock:
@@ -84,6 +89,9 @@ class Protocol:
                 return await asyncio.wait_for(future, timeout)
             finally:
                 self.pending.pop(rid, None)
+                # Disconnect can fail both the GATT write and the protocol reply.
+                if future.done() and not future.cancelled():
+                    future.exception()
 
     async def sync_news(self, packet):
         """Stage bounded frames and publish only after the complete list arrives."""

@@ -7,7 +7,7 @@ import queue
 import threading
 import time
 
-from bleak import BleakClient, BleakScanner
+from deskbuddy.bluetooth import connect
 
 from .core import HackerNews, GdeltDoc
 from .news_schedule import NewsSchedule, CollectionSchedule
@@ -257,15 +257,7 @@ class Bridge:
             try:
                 config = self.repository.snapshot()["config"]
                 address = config["device_address"].strip()
-                if not address:
-                    device = await BleakScanner.find_device_by_name(TOUCH_BLE_NAME, timeout=8)
-                    if device is None:
-                        raise RuntimeError("没有发现触屏（DeskCompanion），请开机并靠近电脑。")
-                else:
-                    device = address
-                async with BleakClient(device, timeout=15, winrt={"use_cached_services": False}) as client:
-                    if client.services.get_service(SERVICE) is None:
-                        raise RuntimeError("设备尚未运行 DeskBuddy 便签屏固件。")
+                async with connect(address, SERVICE, self.stopping.is_set) as (client, _):
                     protocol = Protocol(client, self.event)
                     await protocol.start()
                     clock_sync=ClockSync()
