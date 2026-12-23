@@ -240,3 +240,46 @@ def test_ctrl_enter_submits_once_without_inserting_newline(user):
         assert p.events() == [("submit", "")] and p.text() == ""
     finally:
         p.close()
+
+
+def test_composer_paste_uses_isolated_worker_and_discards_late_results(controller, monkeypatch):
+    from concurrent.futures import Future
+    from io import BytesIO
+    from PIL import Image
+    from calendar_pet.forms import NativeComposer
+    from pc import selection
+
+    monkeypatch.setattr(selection, "clipboard_worker", lambda: "test-only")
+    monkeypatch.setattr(NativeComposer, "_qt_paste", lambda _: pytest.fail("unexpected Qt clipboard access"))
+    composer = NativeComposer(controller)
+    try:
+        composer.window.show_at((-4000, 0, 960, 800), 1, False, False)
+
+        def paste(payload, data=b""):
+            monkeypatch.setattr(selection, "read_paste", lambda _: (payload, data))
+            composer.paste()
+            composer.pending_paste.result(timeout=2)
+            composer.dispatch()
+            assert composer.pending_paste is None
+
+        paste({"kind": "text", "text": "测试📅\r\n第二行"})
+        assert composer.get_text() == "测试📅\n第二行"
+        paste({"kind": "files", "paths": ["行程.pdf", "行程.pdf", "车票.png"]})
+        assert composer.files == ["行程.pdf", "车票.png"]
+        paste({"kind": "rgba", "width": 1, "height": 1}, bytes([7, 10, 33, 255]))
+        assert composer.images[0].pixelColor(0, 0).getRgb() == (7, 10, 33, 255)
+        buf = BytesIO()
+        Image.new("RGB", (3, 2), (1, 2, 3)).save(buf, "PNG")
+        paste({"kind": "png"}, buf.getvalue())
+        assert composer.images[1].pixelColor(2, 1).getRgb() == (1, 2, 3, 255)
+        composer.reset()
+        paste({"kind": "rgba", "width": 99, "height": 99}, b"bad")
+        assert not composer.images
+        task = Future()
+        task.set_result(({"kind": "text", "text": "stale"}, b""))
+        composer.pending_paste = task
+        composer.hide()
+        composer.dispatch()
+        assert not composer.get_text() and composer.pending_paste is None
+    finally:
+        composer.close()

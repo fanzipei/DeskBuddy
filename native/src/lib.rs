@@ -91,6 +91,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(news_batches::news_batches, module)?)?;
     module.add_function(wrap_pyfunction!(model_codec::text_payload, module)?)?;
     module.add_function(wrap_pyfunction!(model_codec::chat_reply, module)?)?;
-    module.add("API_VERSION", 7)?;
+    module.add("API_VERSION", 8)?;
     Ok(())
 }

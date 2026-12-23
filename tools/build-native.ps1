@@ -19,6 +19,10 @@ $target = Join-Path $root 'native\target'
 if ($LASTEXITCODE -ne 0) { throw 'DeskBuddy native build failed.' }
 $destination = Join-Path $root 'deskbuddy\_native.pyd'
 Copy-Item -LiteralPath (Join-Path $target 'release\_native.dll') -Destination $destination -Force
+$helper = Join-Path $root 'deskbuddy\deskbuddy-clipboard.exe'
+Copy-Item -LiteralPath (Join-Path $target 'release\deskbuddy-clipboard.exe') -Destination $helper -Force
+$version = & $helper --version | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $version.protocol -ne 1) { throw 'Clipboard helper check failed.' }
 Push-Location $root
 try {
     & $env:PYO3_PYTHON -c "from deskbuddy.backend import native; print('Rust engine:', native.__file__)"

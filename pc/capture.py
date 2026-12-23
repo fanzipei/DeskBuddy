@@ -2,20 +2,27 @@
 # SPDX-License-Identifier: Apache-2.0
 """User-dragged screen region capture; the full desktop stays in memory only."""
 import ctypes
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 from .windows import user32
+
+
+def _capture_window(selector):
+    if hasattr(selector, "capture"):
+        return selector.capture(), None
+    left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    image = ImageGrab.grab(all_screens=True)
+    return selector(left, top, *image.size, image.tobytes("raw", "BGRX")), image
 
 
 class NativeCapture:
     """Use a single physical-pixel snapshot for both desktop entry points."""
-    def __init__(self, schedule, finished):
+    def __init__(self, schedule, finished, *, rgb_image=None):
         from deskbuddy.backend import native
 
         self.finished = finished
+        self.rgb_image = rgb_image
         self.schedule = schedule
-        left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
-        self.image = ImageGrab.grab(all_screens=True)
-        self.window = native.RegionSelector(left, top, *self.image.size, self.image.tobytes("raw", "BGRX"))
+        self.window, self.image = _capture_window(native.RegionSelector)
         schedule(25, self.poll)
 
     def poll(self):
@@ -25,8 +32,20 @@ class NativeCapture:
             self.schedule(25, self.poll)
             return
         rect = self.window.selection()
-        image = self.image.crop(rect) if rect else None
-        self.close()
+        image = None
+        try:
+            if rect and self.image is None:
+                left, top, right, bottom = rect
+                size = (right - left, bottom - top)
+                pixels = self.window.selected_rgb()
+                image = (self.rgb_image(size, pixels) if self.rgb_image else
+                         Image.frombytes("RGB", size, pixels))
+            elif rect:
+                image = self.image.crop(rect)
+                if self.rgb_image:
+                    image = self.rgb_image(image.size, image.tobytes("raw", "RGB"))
+        finally:
+            self.close()
         self.finished(image)
 
     def close(self):

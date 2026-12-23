@@ -3,7 +3,6 @@ import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
 import sys
-from unittest.mock import Mock
 
 import pytest
 
@@ -119,12 +118,20 @@ def test_synthetic_capture_drag_and_cancel(user, monkeypatch):
     from pc import capture
 
     picture = Image.new("RGB", (120, 90), "steelblue")
-    monkeypatch.setattr(capture.ImageGrab, "grab", lambda **kw: picture.copy())
-    monkeypatch.setattr(capture, "user32", Mock(GetSystemMetrics=lambda _: -3000))
-    for end in ((10, 12), (95, 69), None):
+    picture.putpixel((10, 12), (255, 0, 0))
+    picture.putpixel((97, 69), (0, 255, 0))
+
+    def synthetic(selector):
+        window = selector(-3000, -3000, *picture.size, picture.tobytes("raw", "BGRX"))
+        return window, None if hasattr(window, "selected_rgb") else picture.copy()
+
+    monkeypatch.setattr(capture, "_capture_window", synthetic)
+    for end in ((10, 12), (11, 13), (95, 69), None):
         result = []
         tasks = []
-        overlay = NativeCapture(lambda ms, callback: tasks.append(callback), result.append)
+        raw = end == (11, 13)
+        overlay = NativeCapture(lambda ms, callback: tasks.append(callback), result.append,
+                                rgb_image=(lambda size, pixels: (size, pixels)) if raw else None)
         h = overlay.window.handle
         try:
             user.SendMessageW(h, 0x201, 1, 98 | 70 << 16)
@@ -139,6 +146,9 @@ def test_synthetic_capture_drag_and_cancel(user, monkeypatch):
             if end == (10, 12):
                 assert result[0].size == (88, 58)
                 assert result[0].getpixel((0, 0)) == picture.getpixel((10, 12))
+                assert result[0].getpixel((87, 57)) == picture.getpixel((97, 69))
+            elif raw:
+                assert result == [((87, 57), picture.crop((11, 13, 98, 70)).tobytes())]
             else:
                 assert result == [None]
         finally:

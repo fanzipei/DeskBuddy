@@ -279,7 +279,10 @@ class Controller(QObject):
         if hasattr(native, "RegionSelector"):
             from pc.capture import NativeCapture
             try:
-                self.overlays.append(NativeCapture(QTimer.singleShot, self.native_capture_done))
+                self.overlays.append(NativeCapture(
+                    QTimer.singleShot, self.native_capture_done,
+                    rgb_image=lambda size, data: QImage(
+                        data, *size, size[0] * 3, QImage.Format.Format_RGB888).copy()))
                 return
             except (ValueError, OSError):
                 logging.exception("Native region selection unavailable, using Qt")
@@ -303,8 +306,7 @@ class Controller(QObject):
         if image is None:
             self.capture_cancelled()
         else:
-            data = image.tobytes("raw", "RGB")
-            self.capture_done(QImage(data, *image.size, image.width * 3, QImage.Format.Format_RGB888).copy())
+            self.capture_done(image)
 
     def close_overlays(self):
         overlays, self.overlays = self.overlays, []

@@ -1,4 +1,5 @@
 """Shared composer state and bridges for the native calendar windows."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
 import json
@@ -198,6 +199,8 @@ class NativeComposer(NativeForm, ComposerState):
     def __init__(self, controller):
         super().__init__(controller, editor=False)
         self.init_state(controller)
+        self.paste_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar-paste")
+        self.pending_paste = None
         self.set_feedback("例如，明天下午三点开会，提前 15 分钟提醒。\n图片、文件和复杂内容会先生成草稿，确认后加入日历。")
         logging.info("Calendar composer: Rust/Win32")
 
@@ -225,7 +228,59 @@ class NativeComposer(NativeForm, ComposerState):
         items.extend((Path(path).name, b"") for path in self.files)
         self.window.set_attachments(items)
 
+    def close(self):
+        self.paste_worker.shutdown(wait=False, cancel_futures=True)
+        self.pending_paste = None
+        super().close()
+
     def paste(self):
+        from pc.selection import clipboard_worker, read_paste
+
+        worker = clipboard_worker()
+        if worker is None:
+            self._qt_paste()
+        elif self.pending_paste is None:
+            self.focus_input()
+            self.pending_paste = self.paste_worker.submit(read_paste, worker)
+
+    def _finish_paste(self):
+        task = self.pending_paste
+        if task is None:
+            return
+        if self.busy or not self.isVisible():
+            task.cancel()
+            self.pending_paste = None
+            return
+        if not task.done():
+            return
+        self.pending_paste = None
+        try:
+            payload, data = task.result()
+            kind = payload.get("kind")
+            if kind == "text":
+                self.window.insert(payload["text"])
+            elif kind == "files":
+                for path in payload["paths"]:
+                    self.add_file(path)
+            elif kind in ("rgba", "png"):
+                if kind == "png":
+                    image = QImage.fromData(data, "PNG")
+                else:
+                    w, h = payload["width"], payload["height"]
+                    if w <= 0 or h <= 0 or len(data) != w * h * 4:
+                        raise ValueError("剪贴板图片尺寸无效。")
+                    image = QImage(data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+                if image.isNull():
+                    raise ValueError("无法读取剪贴板图片，请重新复制。")
+                self.add_image(image)
+            elif kind == "unsupported":
+                self._qt_paste()
+            else:
+                raise ValueError("无法识别剪贴板内容。")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.set_feedback(str(error))
+
+    def _qt_paste(self):
         source = QApplication.clipboard().mimeData()
         if source is None:
             return
@@ -240,9 +295,17 @@ class NativeComposer(NativeForm, ComposerState):
         self.focus_input()
 
     def dispatch(self):
+        self._finish_paste()
         for command, value in self.window.events():
             if self.busy:
                 continue
+            if self.pending_paste is not None:
+                if command == "reset":
+                    self.pending_paste.cancel()
+                    self.pending_paste = None
+                else:
+                    self.set_feedback("正在读取剪贴板，请稍后再操作。")
+                    continue
             if command == "paste":
                 self.paste()
             elif command == "file":

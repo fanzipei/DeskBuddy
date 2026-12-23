@@ -21,12 +21,45 @@ REGISTERED_FORMATS={"html format","rich text format","rich text format without o
     "filename","filenamew","preferred dropeffect"}
 
 
+def clipboard_worker():
+    from deskbuddy.backend import native
+
+    if getattr(native, "API_VERSION", 0) >= 8:
+        worker = Path(native.__file__).with_name("deskbuddy-clipboard.exe")
+        if worker.is_file():
+            return worker
+    return None
+
+
+def read_paste(worker):
+    """Read only after a paste command. Never log clipboard contents."""
+    try:
+        result = subprocess.run([str(worker), "--paste"], capture_output=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=3)
+    except subprocess.TimeoutExpired:
+        raise ValueError("剪贴板响应超时，请重新复制后重试。") from None
+    if result.returncode:
+        raise ValueError("无法读取剪贴板，请重新复制后重试。")
+    header, separator, data = result.stdout.partition(b"\n")
+    try:
+        payload = json.loads(header)
+    except ValueError:
+        raise ValueError("剪贴板助手返回格式异常。") from None
+    if not separator or not isinstance(payload, dict):
+        raise ValueError("剪贴板助手返回格式异常。")
+    if payload.get("error"):
+        raise ValueError(payload["error"])
+    return payload, data
+
+
 def capture_selection():
     """Native clipboard providers can fail or hang; never run them in the tray process."""
     python=Path(sys.executable).with_name("python.exe")
-    environment={**os.environ,"PYTHONIOENCODING":"utf-8"}
+    worker = clipboard_worker()
+    command = [str(worker), "--selection"] if worker else [str(python), "-m", "pc.selection"]
+    environment = None if worker else {**os.environ, "PYTHONIOENCODING": "utf-8"}
     try:
-        result=subprocess.run([str(python),"-m","pc.selection"],cwd=Path(__file__).resolve().parents[1],
+        result=subprocess.run(command,cwd=Path(__file__).resolve().parents[1],
             capture_output=True,encoding="utf-8",errors="replace",env=environment,
             creationflags=subprocess.CREATE_NO_WINDOW,timeout=8)
     except subprocess.TimeoutExpired:
