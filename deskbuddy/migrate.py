@@ -3,8 +3,9 @@ from contextlib import closing
 import json
 from pathlib import Path
 import shutil
-import sqlite3
 from tempfile import TemporaryDirectory
+
+from .database import backup, connect
 
 
 def import_calendar(source, target, touch_data):
@@ -26,9 +27,7 @@ def import_calendar(source, target, touch_data):
         settings.update(provider="myllm")
         database = source / "calendar.sqlite3"
         if database.is_file():
-            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as old:
-                with closing(sqlite3.connect(stage / database.name)) as new:
-                    old.backup(new)
+            backup(database, stage / database.name)
 
         calendar_login = stage / "wechat.credential"
         existing_login = json.loads(crypt(calendar_login.read_bytes(), decrypt=True)) if calendar_login.is_file() else {}
@@ -41,7 +40,7 @@ def import_calendar(source, target, touch_data):
                              "ilink_user_id": state["owner"], "baseurl": trusted_base(state.get("base_url") or BASE)}
                     calendar_login.write_bytes(crypt(json.dumps(login).encode("utf-8")))
                     settings["wechat_enabled"] = bool(state.get("enabled"))
-                    with closing(sqlite3.connect(stage / database.name)) as db, db:
+                    with closing(connect(stage / database.name)) as db, db:
                         db.execute("CREATE TABLE IF NOT EXISTS wechat_meta(key TEXT PRIMARY KEY, value TEXT)")
                         db.execute("INSERT OR REPLACE INTO wechat_meta VALUES (?,?)",
                                    ("cursor/" + login["ilink_bot_id"], state.get("cursor", "")))

@@ -78,13 +78,16 @@ class NewsRelay:
                      and item['id'] not in reserved_ids]
         items = available[:options['limit']]
         parts = format_news(items, len(available)-len(items), options['headlines_only'])
+        encrypted = [_transform(json.dumps(value, ensure_ascii=False).encode('utf8'), True) for value in parts]
         with self.inbox.connect() as db:
+            if hasattr(db, 'engine'):
+                db.engine.publish_news(row[0], account, encrypted)
+                return changed
             db.execute('BEGIN IMMEDIATE')
             current = db.execute("SELECT reply FROM wechat_jobs WHERE key=? AND account=? AND route='news'", (row[0], account)).fetchone()
             if current is None or current[0] is not None:
                 return changed
-            for index, value in enumerate(parts):
-                raw = _transform(json.dumps(value, ensure_ascii=False).encode('utf8'), True)
+            for index, raw in enumerate(encrypted):
                 db.execute('INSERT INTO wechat_news_parts(key,part,body) VALUES (?,?,?)', (row[0], index, raw))
             db.execute("UPDATE wechat_jobs SET reply='news-ready' WHERE key=?", (row[0],))
         return changed

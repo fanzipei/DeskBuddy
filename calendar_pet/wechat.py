@@ -9,7 +9,6 @@ import base64
 import hashlib
 import json
 import secrets
-import sqlite3
 import time
 import asyncio
 from contextlib import contextmanager, suppress
@@ -18,6 +17,7 @@ from urllib.parse import urlparse, urlencode
 import httpx
 from PySide6.QtCore import QThread, Signal
 
+from deskbuddy import database
 from .core import DATA
 from . import credentials, __version__
 from .note_routing import note_envelope
@@ -220,7 +220,7 @@ class WechatQueue:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
+        db = database.connect(self.path, timeout=10)
         try:
             with db:
                 yield db
@@ -240,6 +240,8 @@ class WechatQueue:
     def accept(self, login, result):
         account = login['ilink_bot_id']
         with self.connect() as db:
+            if result.get('msgs'):
+                db.execute('BEGIN IMMEDIATE')
             for message in result.get('msgs', []):
                 if (message.get('from_user_id') != login['ilink_user_id'] or message.get('group_id')
                         or message.get('message_type') != 1 or message.get('message_state') == 1):
@@ -281,15 +283,26 @@ class WechatQueue:
 
     def news_sent(self, key, part):
         with self.connect() as db:
-            db.execute('UPDATE wechat_news_parts SET sent=1 WHERE key=? AND part=?', (key, part))
-            pending = db.execute('SELECT 1 FROM wechat_news_parts WHERE key=? AND sent=0', (key,)).fetchone()
-            db.execute('UPDATE wechat_jobs SET sent_parts=?,delivered=? WHERE key=? AND route=\'news\'',
-                       (part+1, int(pending is None), key))
+            if hasattr(db, 'engine'):
+                db.engine.news_sent(key, part)
+                return
+            changed = db.execute('UPDATE wechat_news_parts SET sent=1 WHERE key=? AND part=? AND sent=0',
+                                 (key, part)).rowcount
+            if changed:
+                db.execute("""UPDATE wechat_jobs SET
+                    sent_parts=(SELECT count(*) FROM wechat_news_parts WHERE key=?1 AND sent=1),
+                    delivered=NOT EXISTS(SELECT 1 FROM wechat_news_parts WHERE key=?1 AND sent=0)
+                    WHERE key=?1 AND route='news'""", (key,))
 
     def finish(self, key, reply, account, session):
+        body = json.dumps(session, ensure_ascii=False)
         with self.connect() as db:
-            db.execute('UPDATE wechat_jobs SET reply=? WHERE key=?', (reply, key))
-            db.execute('INSERT OR REPLACE INTO wechat_sessions VALUES (?,?)', (account, json.dumps(session, ensure_ascii=False)))
+            if hasattr(db, 'engine'):
+                db.engine.finish_reply(key, reply, account, body)
+                return
+            if db.execute("""UPDATE wechat_jobs SET reply=? WHERE key=? AND account=?
+                             AND route='calendar' AND reply IS NULL""", (reply, key, account)).rowcount:
+                db.execute('INSERT OR REPLACE INTO wechat_sessions VALUES (?,?)', (account, body))
 
     def session(self, account):
         with self.connect() as db:

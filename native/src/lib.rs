@@ -1,7 +1,9 @@
 mod agenda;
 mod article;
+mod calendar_db;
 #[cfg(windows)]
 mod credentials;
+mod database;
 mod dates;
 #[cfg(windows)]
 mod desktop_loop;
@@ -33,6 +35,7 @@ mod settings;
 mod shell;
 mod storage;
 mod wechat;
+mod wechat_db;
 use pyo3::prelude::*;
 
 mod calendar_wire;
@@ -91,6 +94,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(news_batches::news_batches, module)?)?;
     module.add_function(wrap_pyfunction!(model_codec::text_payload, module)?)?;
     module.add_function(wrap_pyfunction!(model_codec::chat_reply, module)?)?;
-    module.add("API_VERSION", 8)?;
+    module.add_class::<database::Database>()?;
+    module.add_function(wrap_pyfunction!(database::backup_database, module)?)?;
+    module.add("API_VERSION", 9)?;
     Ok(())
 }

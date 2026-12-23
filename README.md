@@ -33,7 +33,7 @@ Windows 电脑可单独运行桌面日历和便签。按需选购下面的显示
 
 ### 启用 Rust 核心（Windows，可选）
 
-当前 Rust 扩展接口版本为 8。升级后请重新编译，不需要刷写设备或转换已有数据。
+当前 Rust 扩展接口版本为 9。升级后请重新编译，不需要刷写设备或转换已有数据。
 
 - Rust 直接创建 Windows 桌宠、悬浮面板、日程录入与编辑窗口、系统托盘和便签输入、预览窗口。桌宠使用透明分层窗口绘制，支持跨屏拖动、悬停和日期更新。触屏相关的全局快捷键由 Rust 注册，修改时若发生冲突会保留原组合。
 - 悬浮面板的日程和小屏页支持缩放、深浅色、双击编辑和右键操作。日历上可用方向键选日期、Page Up / Page Down 翻月、Home 回到今天。按 Tab 切换页面，便签可拖动排序，Ctrl + Enter 保存，Esc 取消编辑。
@@ -47,7 +47,8 @@ Windows 电脑可单独运行桌面日历和便签。按需选购下面的显示
 - v7 使用 Rust 和 Windows WinHTTP 直连 OpenAI 兼容接口，覆盖模型列表、图文识别、日程解析和新闻请求。请求禁止跟随重定向。共享接口配置了系统代理时沿用原代理路径，本机和局域网服务仍直连。
 - 新闻标题筛选、翻译、偏好学习和正文简讯的分批与合并由 Rust 处理。标题筛选的估算输入最多 3072 个 token，且不超过模型窗口的四分之三。输出截断时先在剩余窗口内增加输出额度并重试一次，最高 3072 个 token。窗口不足才继续分批，失败时保留原新闻队列。Qwen 新闻请求会尝试关闭额外思考，若接口明确拒绝该参数，会移除参数重试。
 - 构建脚本还会生成独立的 Rust 程序 `deskbuddy/deskbuddy-clipboard.exe`。它只在取词或粘贴时启动。便签取词会暂存最多 32 MB 的常用剪贴板格式，恢复前检查序号，以免覆盖新复制的内容。日程窗口可异步粘贴文字、文件、PNG 和常用 Windows 位图。助手缺失时使用原有 Python 取词和 Qt 粘贴路径。
-- 当前仍需 Python 环境。日历主线程的事件循环、图片转换和特殊格式粘贴仍使用 Qt。二维码编码、文档附件解析、蓝牙连接、微信收发、模型配置与代理请求、SQLite 事务仍由 Python 管理。未加载扩展时可继续使用 Python 界面和业务逻辑。
+- v9 用 Rust 和随扩展编译的 SQLite 处理日历数据库、微信队列和旧版数据库导入。原有表结构和数据文件不变。日程变更、历史记录和命令回执一起提交，重复收到同一命令不会再次执行。设备删除后撤销，重复回执也不会把恢复的日程删掉。
+- 当前仍需 Python 环境。日历主线程的事件循环、图片转换和特殊格式粘贴仍使用 Qt。二维码编码、文档附件解析、蓝牙连接、微信网络收发与消息分发、日程校验、模型配置与代理请求仍由 Python 管理。未加载扩展时可继续使用 Python 界面和业务逻辑。
 
 先安装 Rust stable（x64 MSVC，1.88 或更新）和 Visual Studio 的 C++ 桌面开发工具。安装脚本检测到 Cargo 后会自动编译。加 `-BuildNative` 可要求构建必须成功，加 `-SkipNative` 可跳过编译。已有安装请从托盘退出 DeskBuddy，再在项目根目录执行以下命令。
 
@@ -58,7 +59,7 @@ cargo test --locked --manifest-path native/Cargo.toml
 .\.venv\Scripts\python.exe -m pytest -q tests
 ```
 
-重新启动后，查看 `logs/deskbuddy.log` 的启动记录，`engine=Rust` 表示加载成功。`Hover panel: Rust/Win32` 表示已启用原生悬浮面板，`Calendar composer: Rust/Win32` 表示已启用原生日程窗口。打开设置后，`Settings window: Rust/Win32` 表示已启用原生设置页。v3 至 v5 扩展沿用旧版设置和截图窗口，缺少原生组件时仍可回退到 Tk 或 Qt。更新 Rust 源码后请重新编译。缺少扩展或接口版本不兼容时自动回退到 Python。临时禁用时，先退出程序，在当前 PowerShell 中执行 `$env:DESKBUDDY_PYTHON_ONLY='1'`，再运行 `.\.venv\Scripts\python.exe -m deskbuddy`。关闭该终端后，从原快捷方式启动即可恢复默认选择。
+重新启动后，查看 `logs/deskbuddy.log` 的启动记录，`engine=Rust` 表示加载成功。看到 `Calendar database: Rust/SQLite` 表示已启用原生数据库。`Hover panel: Rust/Win32` 表示已启用原生悬浮面板，`Calendar composer: Rust/Win32` 表示已启用原生日程窗口。打开设置后，`Settings window: Rust/Win32` 表示已启用原生设置页。v3 至 v5 扩展沿用旧版设置和截图窗口，缺少原生组件时仍可回退到 Tk 或 Qt。更新 Rust 源码后请重新编译。缺少扩展或接口版本不兼容时自动回退到 Python。临时禁用时，先退出程序，在当前 PowerShell 中执行 `$env:DESKBUDDY_PYTHON_ONLY='1'`，再运行 `.\.venv\Scripts\python.exe -m deskbuddy`。关闭该终端后，从原快捷方式启动即可恢复默认选择。
 
 ## 日常操作
 

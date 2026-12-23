@@ -2,8 +2,9 @@
 """Consume explicitly routed notes from the calendar's durable local inbox."""
 import json
 from pathlib import Path
-import sqlite3
 from contextlib import contextmanager
+
+from deskbuddy import database
 
 from .secrets import _transform
 
@@ -16,7 +17,7 @@ class CalendarInbox:
     @contextmanager
     def connect(self):
         # mode=rw must never create an empty file when the path is wrong.
-        db=sqlite3.connect(self.path.as_uri()+'?mode=rw',uri=True,timeout=1)
+        db = database.connect(self.path, create=False, timeout=1)
         try:
             with db:yield db
         finally:db.close()

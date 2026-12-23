@@ -4,12 +4,13 @@ import calendar
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 import json
+import logging
 import os
 from pathlib import Path
-import sqlite3
 import uuid
 from zoneinfo import ZoneInfo
 from deskbuddy.backend import native
+from deskbuddy.database import connect
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get('CALENDAR_PET_DATA', str(ROOT / 'data' / 'calendar')))
@@ -200,7 +201,13 @@ class Store:
     def __init__(self, path: Path | None = None):
         DATA.mkdir(parents=True, exist_ok=True)
         self.path = path or DATA / 'calendar.sqlite3'
-        self.db = sqlite3.connect(self.path)
+        self.db = connect(self.path)
+        self._sql = getattr(self.db, "engine", None)
+        if self._sql is not None:
+            self._sql.calendar_setup()
+            if path is None:
+                logging.info("Calendar database: Rust/SQLite")
+            return
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -211,12 +218,17 @@ class Store:
         ''')
         self.db.commit()
 
+    def _rows(self):
+        if self._sql is not None:
+            return self._sql.event_rows()
+        return [row[0] for row in self.db.execute('SELECT body FROM events ORDER BY rowid')]
+
     def all(self) -> list[Event]:
-        return [Event(**json.loads(row[0])) for row in self.db.execute('SELECT body FROM events')]
+        return [Event(**json.loads(row)) for row in self._rows()]
 
     def between(self, first: date, last: date):
         if native:
-            rows = [row[0] for row in self.db.execute("SELECT body FROM events")]
+            rows = self._rows()
             matches = native.agenda_rows(rows, first.toordinal(), last.toordinal())
             if matches is not None:
                 found = []
@@ -231,6 +243,9 @@ class Store:
 
         A replay after Undo must not delete the restored event again.
         """
+        if self._sql is not None:
+            raw = self._sql.device_delete(now().isoformat(), action, event_id)
+            return Event(**json.loads(raw)) if raw is not None else None
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             if self.db.execute('SELECT 1 FROM device_actions WHERE action=?', (action,)).fetchone():
@@ -245,20 +260,21 @@ class Store:
             self.db.execute('INSERT INTO device_actions VALUES (?,?)', (action, event_id))
         return target
 
+    @staticmethod
+    def _result(raw):
+        body = json.loads(raw)
+        return [Event(**event) for event in body['changed']], body['duplicates']
+
     def receipt(self, key):
         row = self.db.execute('SELECT result FROM command_receipts WHERE key=?', (key,)).fetchone()
         if row:
-            body = json.loads(row[0])
-            return [Event(**event) for event in body['changed']], body['duplicates']
+            return self._result(row[0])
 
-    def apply(self, actions: list[dict], *, receipt=None) -> tuple[list[Event], int]:
-        if receipt:
-            previous = self.receipt(receipt)
-            if previous is not None:
-                return previous
+    @staticmethod
+    def _plan(actions, events):
         if not isinstance(actions, list) or not actions or len(actions) > 50:
             raise Clarification('请说明需要新增、修改或取消的日程。一次最多处理 50 项。')
-        old = {e.id: e for e in self.all()}
+        old = {e.id: e for e in events}
         proposed = dict(old)
         changed, duplicates = [], 0
         for action in actions:
@@ -287,7 +303,28 @@ class Store:
                 changed.append(event)
             else:
                 raise Clarification('请说明是新增、修改还是取消日程。')
+        return old, proposed, changed, duplicates
+
+    def apply(self, actions: list[dict], *, receipt=None) -> tuple[list[Event], int]:
+        if self._sql is not None:
+            def plan(rows):
+                events = (Event(**json.loads(row)) for row in rows)
+                old, proposed, changed, duplicates = self._plan(actions, events)
+                after = (json.dumps([asdict(e) for e in proposed.values()], ensure_ascii=False)
+                         if proposed != old else None)
+                result = {'changed': [asdict(e) for e in changed], 'duplicates': duplicates}
+                return after, json.dumps(result, ensure_ascii=False)
+
+            raw = self._sql.calendar_apply(now().isoformat(), plan, receipt or None)
+            return self._result(raw)
+
         with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            if receipt:
+                previous = self.receipt(receipt)
+                if previous is not None:
+                    return previous
+            old, proposed, changed, duplicates = self._plan(actions, self.all())
             if proposed != old:
                 before = json.dumps([asdict(e) for e in old.values()], ensure_ascii=False)
                 after = json.dumps([asdict(e) for e in proposed.values()], ensure_ascii=False)
@@ -302,10 +339,13 @@ class Store:
         return changed, duplicates
 
     def undo(self) -> bool:
-        row = self.db.execute('SELECT id,before_json FROM history ORDER BY id DESC LIMIT 1').fetchone()
-        if not row:
-            return False
+        if self._sql is not None:
+            return self._sql.undo()
         with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self.db.execute('SELECT id,before_json FROM history ORDER BY id DESC LIMIT 1').fetchone()
+            if not row:
+                return False
             self.db.execute('DELETE FROM events')
             self.db.executemany('INSERT INTO events VALUES (?,?)',
                                 [(e['id'], json.dumps(e, ensure_ascii=False)) for e in json.loads(row[1])])
@@ -320,11 +360,13 @@ class Store:
             fire = event.dt - timedelta(minutes=event.reminder_minutes)
             key = f'{event.id}/{event.start}/{event.reminder_minutes}'
             if fire <= instant <= event.dt + timedelta(minutes=5):
-                if not self.db.execute('SELECT 1 FROM reminders WHERE key=?', (key,)).fetchone():
-                    self.db.execute('INSERT INTO reminders VALUES (?)', (key,))
-                    due.append(event)
-        self.db.commit()
-        return due
+                due.append((key, event))
+        if self._sql is not None:
+            claimed = self._sql.claim_reminders([key for key, _ in due])
+            return [due[index][1] for index in claimed]
+        with self.db:
+            return [event for key, event in due if self.db.execute(
+                'INSERT OR IGNORE INTO reminders VALUES (?)', (key,)).rowcount]
 
     def connection_day_reminders(self, instant: datetime) -> list[Event]:
         """One persistent all-day digest per local date, on a successful connection."""
@@ -339,7 +381,7 @@ class Store:
 
     def export_ics(self, path: Path):
         if native:
-            rows = [row[0] for row in self.db.execute("SELECT body FROM events")]
+            rows = self._rows()
             try:
                 content = native.export_ics(rows, int(now().timestamp()))
             except ValueError:
