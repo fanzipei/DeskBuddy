@@ -12,6 +12,7 @@ mod ics;
 #[cfg(windows)]
 mod mascot;
 mod mix;
+mod model_codec;
 #[cfg(windows)]
 mod model_http;
 mod news_batches;
@@ -88,6 +89,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(agenda::agenda_rows, module)?)?;
     module.add_function(wrap_pyfunction!(agenda::device_snapshot, module)?)?;
     module.add_function(wrap_pyfunction!(news_batches::news_batches, module)?)?;
+    module.add_function(wrap_pyfunction!(model_codec::text_payload, module)?)?;
+    module.add_function(wrap_pyfunction!(model_codec::chat_reply, module)?)?;
     module.add("API_VERSION", 7)?;
     Ok(())
 }

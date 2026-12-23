@@ -1,8 +1,7 @@
 """Exercise both transports without external services or stored credentials."""
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
-from time import sleep
+from threading import Event, Thread
 
 import pytest
 
@@ -17,6 +16,7 @@ from pc.summarizer import ApiResponseError
 @pytest.fixture
 def server():
     calls = []
+    stop = Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -31,8 +31,12 @@ def server():
             elif self.path.startswith("/large/"):
                 payload = {"data": ["a" * (1024 * 1024)]}
             elif self.path.startswith("/slow/"):
-                sleep(8)  # WinHTTP checks response header deadlines at coarse intervals.
-                payload = {}
+                stop.wait(10)  # Keep headers pending until the client times out.
+                return
+            elif self.path.startswith("/strict/") and "chat_template_kwargs" in calls[-1][-1]:
+                status, payload = 422, {"error": {"message": "unknown field chat_template_kwargs"}}
+            elif self.path.startswith("/qwen/"):
+                payload = {"choices": [{"message": {"content": "<think>推理</think>结果"}}]}
             elif self.path.startswith("/news/") and content:
                 short = calls[-1][-1]["max_tokens"] < 1500
                 payload = {"choices": [{"finish_reason": "length" if short else "stop",
@@ -64,6 +68,7 @@ def server():
         try:
             yield f"http://127.0.0.1:{http.server_port}", calls
         finally:
+            stop.set()
             http.shutdown()
             thread.join()
 
@@ -121,3 +126,21 @@ def test_news_truncation_retries_same_batch_over_http(server, tmp_path):
     assert all(c[2] is None for c in calls)
     assert [c[-1]["max_tokens"] for c in calls[1:]] == [1024, 3072]
     assert calls[1][-1]["messages"] == calls[2][-1]["messages"]
+
+
+def test_news_template_compatibility_and_reasoning_filter(server, tmp_path):
+    url, calls = server
+    client = AiClient(None, tmp_path, api_key="")
+    config = dict(llm_base_url=url + "/qwen", llm_model="Qwen-Test", news_output_tokens=1024)
+    assert client.complete(config, "系统", "标题") == "结果"
+    assert calls[-1][-1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert client.complete(dict(config, llm_model="other"), "系统", "标题") == "结果"
+    assert "chat_template_kwargs" not in calls[-1][-1]
+    config["llm_base_url"] = url + "/strict"
+    for _ in range(2):
+        assert client.complete(config, "系统", "标题") == "成功"
+    assert ["chat_template_kwargs" in c[-1] for c in calls[2:]] == [True, False, False]
+    del config["news_output_tokens"]
+    config["llm_base_url"] = url + "/qwen"
+    assert client.complete(config, "系统", "普通任务") == "<think>推理</think>结果"
+    assert "chat_template_kwargs" not in calls[-1][-1]

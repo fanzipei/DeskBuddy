@@ -14,6 +14,7 @@ from urllib.request import ProxyHandler, Request, build_opener, getproxies
 from PIL import Image, ImageDraw, ImageFont
 from deskbuddy.models import API_AGENT
 from deskbuddy import model_http
+from deskbuddy.backend import native
 from deskbuddy.api_profiles import profile_api_key
 from .summarizer import api_endpoint, is_local_api, NoApiRedirect, ApiResponseError, api_response_error
 
@@ -48,6 +49,7 @@ class AiClient:
     def __init__(self, keys, directory, timeout=45, retries=0, *, api_key=None):
         self.keys=keys
         self.api_key = api_key
+        self._standard_only = set()
         self.path=Path(directory)/"api-capabilities.json"
         self.timeout, self.retries = timeout, retries
 
@@ -141,34 +143,67 @@ class AiClient:
         key = self.key(config)
         if not config.get("llm_model"):
             raise ValueError("请先设置大模型接口、模型及服务所需的密钥。")
-        payload={"model":config["llm_model"],"messages":[{"role":"system","content":system},
-                 {"role":"user","content":content}],"stream":False}
-        if "news_output_tokens" in config:
-            payload["max_tokens"] = config["news_output_tokens"]
+        model = config["llm_model"]
+        output = config.get("news_output_tokens")
+        template = (output is not None and "qwen" in model.lower() and isinstance(content, str)
+                    and (base, model) not in self._standard_only)
         headers = {"Content-Type": "application/json", "User-Agent": API_AGENT}
         if key:
             headers["Authorization"] = "Bearer " + key
-        request=Request(api_endpoint(base),data=json.dumps(payload,ensure_ascii=False).encode(),headers=headers)
-        try:
-            raw = self._read(base, request, self.timeout, 256 * 1024)
-            if len(raw)>256*1024:
-                raise ValueError("API 返回内容过大。")
-            choice=json.loads(raw)["choices"][0]
-            if choice.get("finish_reason")=="length":
-                raise model_http.OutputTruncated("模型输出被截断，请重试。")
-            text=choice["message"]["content"]
-            if not isinstance(text,str) or not text.strip():
-                raise ValueError("模型未返回文字。")
-            return text.strip()
-        except HTTPError as exc:
-            error = api_response_error(exc, key)
+        while True:
+            body = self._payload(model, system, content, template, output)
+            request = Request(api_endpoint(base), data=body, headers=headers)
+            try:
+                raw = self._read(base, request, self.timeout, 256 * 1024)
+                break
+            except HTTPError as exc:
+                error = api_response_error(exc, key)
+            # Strict OpenAI gateways may reject the optional Qwen template field.
+            if template and error.status in (400, 422) and re.search(
+                    r"chat_template_kwargs|enable_thinking|extra (?:inputs|fields)|unknown (?:field|parameter)",
+                    str(error), re.I):
+                self._standard_only.add((base, model))
+                template = False
+                continue
             if isinstance(content, list) and "image input is not supported" in str(error).lower():
                 raise ValueError(
                     f"当前模型 {config['llm_model']} 不支持图片。请为「截图识别」选择支持图片的模型，再验证图片。"
                 ) from None
             raise error from None
-        except (KeyError,IndexError,TypeError,json.JSONDecodeError):
+        if len(raw) > 256 * 1024:
+            raise ValueError("API 返回内容过大。")
+        if hasattr(native, "chat_reply"):
+            text = native.chat_reply(raw, output is not None)
+            if text is None:
+                raise model_http.OutputTruncated("模型输出被截断，请重试。")
+            return text
+        try:
+            choice = json.loads(raw)["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise model_http.OutputTruncated("模型输出被截断，请重试。")
+            text = choice["message"]["content"]
+            if not isinstance(text, str):
+                raise ValueError("模型未返回文字。")
+            text = text.strip()
+            if output is not None and text.startswith("<think>"):
+                text = text.partition("</think>")[2].strip()
+            if not text:
+                raise ValueError("模型未返回文字。")
+            return text
+        except (KeyError, IndexError, TypeError, AttributeError, json.JSONDecodeError):
             raise ValueError("API 返回格式不兼容。") from None
+
+    @staticmethod
+    def _payload(model, system, content, template, output):
+        if isinstance(content, str) and hasattr(native, "text_payload"):
+            return native.text_payload(model, system, content, template, output).encode()
+        payload = {"model": model, "messages": [{"role": "system", "content": system},
+                   {"role": "user", "content": content}], "stream": False}
+        if output is not None:
+            payload["max_tokens"] = output
+            if template:
+                payload["chat_template_kwargs"] = {"enable_thinking": False}
+        return json.dumps(payload, ensure_ascii=False).encode()
 
     @staticmethod
     def image_content(image, prompt):
